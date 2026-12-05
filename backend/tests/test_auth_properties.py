@@ -1,0 +1,956 @@
+from datetime import date, timedelta
+
+
+def register_and_login(client):
+    registration = client.post(
+        "/api/v1/auth/register",
+        json={"full_name": "Test Owner", "email": "owner@example.com", "password": "password123"},
+    )
+    assert registration.status_code == 201
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "owner@example.com", "password": "password123"},
+    )
+    assert login.status_code == 200
+    return {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+
+def test_registration_login_and_current_user(client):
+    headers = register_and_login(client)
+    me = client.get("/api/v1/auth/me", headers=headers)
+    assert me.status_code == 200
+    assert me.json()["email"] == "owner@example.com"
+
+
+def test_duplicate_registration_is_rejected(client):
+    register_and_login(client)
+    duplicate = client.post(
+        "/api/v1/auth/register",
+        json={"full_name": "Other Owner", "email": "owner@example.com", "password": "password123"},
+    )
+    assert duplicate.status_code == 409
+
+
+def test_property_is_owned_by_authenticated_user(client):
+    headers = register_and_login(client)
+    payload = {
+        "name": "Ocean Hotel",
+        "property_type": "hotel",
+        "address": "1 Beach Road",
+        "city": "Goa",
+        "state": "Goa",
+        "country": "India",
+        "postal_code": "403001",
+        "contact_number": "+91 9999999999",
+    }
+    created = client.post("/api/v1/properties", headers=headers, json=payload)
+    assert created.status_code == 201
+
+    listing = client.get("/api/v1/properties", headers=headers)
+    assert listing.status_code == 200
+    assert listing.json()[0]["name"] == "Ocean Hotel"
+
+
+def test_property_archive_preserves_history_and_can_be_restored(client):
+    headers, property_id, room_id, guest_id = create_hotel_fixture(client)
+    booking = client.post(
+        f"/api/v1/properties/{property_id}/bookings",
+        headers=headers,
+        json={
+            "guest_id": guest_id,
+            "room_id": room_id,
+            "check_in": "2027-02-01",
+            "check_out": "2027-02-03",
+            "number_of_guests": 1,
+            "total_amount": 4000,
+        },
+    )
+    assert booking.status_code == 201
+
+    archived = client.post(f"/api/v1/properties/{property_id}/archive", headers=headers)
+    assert archived.status_code == 200
+    assert archived.json()["is_active"] is False
+    assert client.get(f"/api/v1/properties/{property_id}", headers=headers).status_code == 200
+    assert client.get("/api/v1/properties", headers=headers).json() == []
+    archived_list = client.get("/api/v1/properties?include_archived=true", headers=headers)
+    assert archived_list.status_code == 200
+    assert archived_list.json()[0]["id"] == property_id
+    assert client.get(f"/api/v1/properties/{property_id}/bookings", headers=headers).status_code == 200
+
+    blocked_booking = client.post(
+        f"/api/v1/properties/{property_id}/bookings",
+        headers=headers,
+        json={
+            "guest_id": guest_id,
+            "room_id": room_id,
+            "check_in": "2027-03-01",
+            "check_out": "2027-03-03",
+            "number_of_guests": 1,
+            "total_amount": 4000,
+        },
+    )
+    assert blocked_booking.status_code == 409
+
+    restored = client.post(f"/api/v1/properties/{property_id}/restore", headers=headers)
+    assert restored.status_code == 200
+    assert restored.json()["is_active"] is True
+    assert client.get("/api/v1/properties", headers=headers).json()[0]["id"] == property_id
+
+
+def test_property_delete_is_owner_scoped(client):
+    headers, property_id, _room_id, _guest_id = create_hotel_fixture(client)
+    other_registration = client.post(
+        "/api/v1/auth/register",
+        json={"full_name": "Other Owner", "email": "other-owner@example.com", "password": "password123"},
+    )
+    assert other_registration.status_code == 201
+    other_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "other-owner@example.com", "password": "password123"},
+    )
+    other_headers = {"Authorization": f"Bearer {other_login.json()['access_token']}"}
+
+    response = client.delete(f"/api/v1/properties/{property_id}", headers=other_headers)
+    assert response.status_code == 404
+    assert client.get(f"/api/v1/properties/{property_id}", headers=headers).status_code == 200
+    archived = client.delete(f"/api/v1/properties/{property_id}", headers=headers)
+    assert archived.status_code == 204
+    assert client.get(f"/api/v1/properties/{property_id}", headers=headers).json()["is_active"] is False
+
+
+def test_property_requires_authentication(client):
+    response = client.get("/api/v1/properties")
+    assert response.status_code == 401
+
+
+def test_room_type_and_room_creation(client):
+    headers = register_and_login(client)
+    property_response = client.post(
+        "/api/v1/properties",
+        headers=headers,
+        json={
+            "name": "Test Hotel",
+            "property_type": "hotel",
+            "address": "1 Main Road",
+            "city": "Test City",
+            "state": "Test State",
+            "country": "India",
+            "postal_code": "123456",
+            "contact_number": "9999999999",
+        },
+    )
+    property_id = property_response.json()["id"]
+
+    type_response = client.post(
+        f"/api/v1/properties/{property_id}/room-types",
+        headers=headers,
+        json={"name": "Deluxe", "max_occupancy": 2, "default_price": 2500},
+    )
+    assert type_response.status_code == 201
+    room_type_id = type_response.json()["id"]
+
+    room_response = client.post(
+        f"/api/v1/properties/{property_id}/rooms",
+        headers=headers,
+        json={"identifier": "101", "room_type_id": room_type_id, "capacity": 2},
+    )
+    assert room_response.status_code == 201
+
+    duplicate = client.post(
+        f"/api/v1/properties/{property_id}/rooms",
+        headers=headers,
+        json={"identifier": "101", "room_type_id": room_type_id, "capacity": 2},
+    )
+    assert duplicate.status_code == 409
+
+    too_large = client.post(
+        f"/api/v1/properties/{property_id}/rooms",
+        headers=headers,
+        json={"identifier": "102", "room_type_id": room_type_id, "capacity": 3},
+    )
+    assert too_large.status_code == 422
+
+    reduced_type = client.patch(
+        f"/api/v1/properties/{property_id}/room-types/{room_type_id}",
+        headers=headers,
+        json={"max_occupancy": 1},
+    )
+    assert reduced_type.status_code == 409
+
+
+def test_room_duplicate_name_and_bulk_creation(client):
+    headers = register_and_login(client)
+    property_response = client.post(
+        "/api/v1/properties",
+        headers=headers,
+        json={
+            "name": "PG House",
+            "property_type": "pg",
+            "address": "2 Main Road",
+            "city": "Test City",
+            "state": "Test State",
+            "country": "India",
+            "postal_code": "123456",
+            "contact_number": "9999999999",
+        },
+    )
+    property_id = property_response.json()["id"]
+    first = client.post(
+        f"/api/v1/properties/{property_id}/room-types",
+        headers=headers,
+        json={"name": "AC Double Sharing", "max_occupancy": 2},
+    )
+    duplicate = client.post(
+        f"/api/v1/properties/{property_id}/room-types",
+        headers=headers,
+        json={"name": "ac double sharing", "max_occupancy": 2},
+    )
+    assert first.status_code == 201
+    assert duplicate.status_code == 409
+
+    bulk = client.post(
+        f"/api/v1/properties/{property_id}/rooms/bulk",
+        headers=headers,
+        json={
+            "identifiers": ["201", "202", "203"],
+            "room_type_id": first.json()["id"],
+            "capacity": 2,
+        },
+    )
+    assert bulk.status_code == 201
+    assert len(bulk.json()) == 3
+
+
+def test_cross_property_room_type_is_rejected(client):
+    headers = register_and_login(client)
+    property_ids = []
+    for name in ("First Hotel", "Second Hotel"):
+        response = client.post(
+            "/api/v1/properties",
+            headers=headers,
+            json={
+                "name": name,
+                "property_type": "hotel",
+                "address": "1 Road",
+                "city": "City",
+                "state": "State",
+                "country": "India",
+                "postal_code": "123456",
+                "contact_number": "9999999999",
+            },
+        )
+        property_ids.append(response.json()["id"])
+
+    first_type = client.post(
+        f"/api/v1/properties/{property_ids[0]}/room-types",
+        headers=headers,
+        json={"name": "Deluxe", "max_occupancy": 2},
+    )
+    cross_property_room = client.post(
+        f"/api/v1/properties/{property_ids[1]}/rooms",
+        headers=headers,
+        json={"identifier": "301", "room_type_id": first_type.json()["id"], "capacity": 2},
+    )
+    assert cross_property_room.status_code == 404
+
+
+def create_hotel_fixture(client):
+    headers = register_and_login(client)
+    property_response = client.post(
+        "/api/v1/properties",
+        headers=headers,
+        json={
+            "name": "Booking Hotel",
+            "property_type": "hotel",
+            "address": "1 Booking Road",
+            "city": "City",
+            "state": "State",
+            "country": "India",
+            "postal_code": "123456",
+            "contact_number": "9999999999",
+        },
+    )
+    property_id = property_response.json()["id"]
+    room_type = client.post(
+        f"/api/v1/properties/{property_id}/room-types",
+        headers=headers,
+        json={"name": "Deluxe", "max_occupancy": 2},
+    )
+    room = client.post(
+        f"/api/v1/properties/{property_id}/rooms",
+        headers=headers,
+        json={"identifier": "101", "room_type_id": room_type.json()["id"], "capacity": 2},
+    )
+    guest = client.post(
+        f"/api/v1/properties/{property_id}/guests",
+        headers=headers,
+        json={"full_name": "Hotel Guest", "phone_number": "8888888888"},
+    )
+    return headers, property_id, room.json()["id"], guest.json()["id"]
+
+
+def test_booking_overlap_rejection_and_consecutive_dates(client):
+    headers, property_id, room_id, guest_id = create_hotel_fixture(client)
+    first = client.post(
+        f"/api/v1/properties/{property_id}/bookings",
+        headers=headers,
+        json={
+            "guest_id": guest_id,
+            "room_id": room_id,
+            "check_in": "2026-12-10",
+            "check_out": "2026-12-12",
+            "number_of_guests": 1,
+            "total_amount": 5000,
+        },
+    )
+    assert first.status_code == 201
+
+    overlap = client.post(
+        f"/api/v1/properties/{property_id}/bookings",
+        headers=headers,
+        json={
+            "guest_id": guest_id,
+            "room_id": room_id,
+            "check_in": "2026-12-11",
+            "check_out": "2026-12-13",
+            "number_of_guests": 1,
+            "total_amount": 5000,
+        },
+    )
+    assert overlap.status_code == 409
+
+    consecutive = client.post(
+        f"/api/v1/properties/{property_id}/bookings",
+        headers=headers,
+        json={
+            "guest_id": guest_id,
+            "room_id": room_id,
+            "check_in": "2026-12-12",
+            "check_out": "2026-12-14",
+            "number_of_guests": 1,
+            "total_amount": 5000,
+        },
+    )
+    assert consecutive.status_code == 201
+
+
+def test_booking_validation_rejects_invalid_dates_and_excess_guests(client):
+    headers, property_id, room_id, guest_id = create_hotel_fixture(client)
+    invalid_dates = client.post(
+        f"/api/v1/properties/{property_id}/bookings",
+        headers=headers,
+        json={
+            "guest_id": guest_id,
+            "room_id": room_id,
+            "check_in": "2027-01-10",
+            "check_out": "2027-01-10",
+            "number_of_guests": 1,
+            "total_amount": "1200.00",
+        },
+    )
+    excess_guests = client.post(
+        f"/api/v1/properties/{property_id}/bookings",
+        headers=headers,
+        json={
+            "guest_id": guest_id,
+            "room_id": room_id,
+            "check_in": "2027-01-10",
+            "check_out": "2027-01-12",
+            "number_of_guests": 3,
+            "total_amount": "1200.00",
+        },
+    )
+    assert invalid_dates.status_code == 422
+    assert excess_guests.status_code == 422
+
+
+def test_cancelled_booking_does_not_block_availability(client):
+    headers, property_id, room_id, guest_id = create_hotel_fixture(client)
+    booking = client.post(
+        f"/api/v1/properties/{property_id}/bookings",
+        headers=headers,
+        json={
+            "guest_id": guest_id,
+            "room_id": room_id,
+            "check_in": "2026-12-20",
+            "check_out": "2026-12-22",
+            "number_of_guests": 1,
+            "total_amount": 5000,
+        },
+    )
+    cancelled = client.post(
+        f"/api/v1/properties/{property_id}/bookings/{booking.json()['id']}/cancel",
+        headers=headers,
+    )
+    assert cancelled.status_code == 200
+    availability = client.get(
+        f"/api/v1/properties/{property_id}/availability",
+        headers=headers,
+        params={"check_in": "2026-12-20", "check_out": "2026-12-22"},
+    )
+    assert availability.status_code == 200
+    assert availability.json()["available"][0]["id"] == room_id
+
+
+def test_booking_creates_guest_from_name_and_contact(client):
+    headers, property_id, room_id, _guest_id = create_hotel_fixture(client)
+    booking = client.post(
+        f"/api/v1/properties/{property_id}/bookings",
+        headers=headers,
+        json={
+            "guest_name": "Walk-in Guest",
+            "guest_phone_number": "5551234567",
+            "room_id": room_id,
+            "check_in": "2027-01-20",
+            "check_out": "2027-01-22",
+            "number_of_guests": 1,
+            "total_amount": 3200,
+        },
+    )
+    assert booking.status_code == 201
+
+    guests = client.get(f"/api/v1/properties/{property_id}/guests", headers=headers)
+    assert guests.status_code == 200
+    assert any(
+        guest["id"] == booking.json()["guest_id"]
+        and guest["full_name"] == "Walk-in Guest"
+        and guest["phone_number"] == "5551234567"
+        for guest in guests.json()
+    )
+
+
+def test_booking_requires_guest_name_and_contact_without_guest_id(client):
+    headers, property_id, room_id, _guest_id = create_hotel_fixture(client)
+    response = client.post(
+        f"/api/v1/properties/{property_id}/bookings",
+        headers=headers,
+        json={
+            "room_id": room_id,
+            "check_in": "2027-01-20",
+            "check_out": "2027-01-22",
+            "number_of_guests": 1,
+            "total_amount": 3200,
+        },
+    )
+    assert response.status_code == 422
+
+
+def test_booking_is_checked_out_automatically_on_checkout_date(client):
+    headers, property_id, room_id, guest_id = create_hotel_fixture(client)
+    created = client.post(
+        f"/api/v1/properties/{property_id}/bookings",
+        headers=headers,
+        json={
+            "guest_id": guest_id,
+            "room_id": room_id,
+            "check_in": "2020-01-01",
+            "check_out": "2020-01-02",
+            "number_of_guests": 1,
+            "total_amount": 2000,
+        },
+    )
+    assert created.status_code == 201
+    assert created.json()["status"] == "confirmed"
+
+    booking_list = client.get(f"/api/v1/properties/{property_id}/bookings", headers=headers)
+    assert booking_list.status_code == 200
+    assert booking_list.json()[0]["status"] == "checked_out"
+
+    availability = client.get(
+        f"/api/v1/properties/{property_id}/availability",
+        headers=headers,
+        params={"check_in": "2020-01-02", "check_out": "2020-01-03"},
+    )
+    assert availability.status_code == 200
+    assert availability.json()["available"][0]["id"] == room_id
+
+
+def test_booking_automatically_checks_in_and_out_on_scheduled_dates(client):
+    headers, property_id, room_id, guest_id = create_hotel_fixture(client)
+    today = date.today()
+    check_in = today + timedelta(days=1)
+    check_out = today + timedelta(days=2)
+    created = client.post(
+        f"/api/v1/properties/{property_id}/bookings",
+        headers=headers,
+        json={
+            "guest_id": guest_id,
+            "room_id": room_id,
+            "check_in": check_in.isoformat(),
+            "check_out": check_out.isoformat(),
+            "number_of_guests": 1,
+            "total_amount": 2000,
+        },
+    )
+    assert created.status_code == 201
+    booking_id = created.json()["id"]
+    assert created.json()["status"] == "confirmed"
+
+    before_checkin = client.get(f"/api/v1/properties/{property_id}/bookings", headers=headers)
+    assert before_checkin.json()[0]["status"] == "confirmed"
+    early_checkin = client.post(
+        f"/api/v1/properties/{property_id}/bookings/{booking_id}/check-in",
+        headers=headers,
+    )
+    assert early_checkin.status_code == 409
+
+    updated = client.patch(
+        f"/api/v1/properties/{property_id}/bookings/{booking_id}",
+        headers=headers,
+        json={"check_in": today.isoformat()},
+    )
+    assert updated.status_code == 200
+    on_checkin_date = client.get(f"/api/v1/properties/{property_id}/bookings", headers=headers)
+    assert on_checkin_date.json()[0]["status"] == "checked_in"
+
+    updated = client.patch(
+        f"/api/v1/properties/{property_id}/bookings/{booking_id}",
+        headers=headers,
+        json={
+            "check_in": (today - timedelta(days=1)).isoformat(),
+            "check_out": today.isoformat(),
+        },
+    )
+    assert updated.status_code == 200
+    on_checkout_date = client.get(f"/api/v1/properties/{property_id}/bookings", headers=headers)
+    assert on_checkout_date.json()[0]["status"] == "checked_out"
+
+
+def test_resident_capacity_and_move_out(client):
+    headers = register_and_login(client)
+    property_response = client.post(
+        "/api/v1/properties",
+        headers=headers,
+        json={
+            "name": "PG House",
+            "property_type": "pg",
+            "address": "1 PG Road",
+            "city": "City",
+            "state": "State",
+            "country": "India",
+            "postal_code": "123456",
+            "contact_number": "9999999999",
+        },
+    )
+    property_id = property_response.json()["id"]
+    room_type = client.post(
+        f"/api/v1/properties/{property_id}/room-types",
+        headers=headers,
+        json={"name": "Double Sharing", "max_occupancy": 2},
+    )
+    room = client.post(
+        f"/api/v1/properties/{property_id}/rooms",
+        headers=headers,
+        json={"identifier": "201", "room_type_id": room_type.json()["id"], "capacity": 1},
+    )
+    first = client.post(
+        f"/api/v1/properties/{property_id}/residents",
+        headers=headers,
+        json={
+            "full_name": "Resident One",
+            "phone_number": "7777777777",
+            "room_id": room.json()["id"],
+            "occupancy_start": "2026-12-01",
+        },
+    )
+    assert first.status_code == 201
+    second = client.post(
+        f"/api/v1/properties/{property_id}/residents",
+        headers=headers,
+        json={
+            "full_name": "Resident Two",
+            "phone_number": "6666666666",
+            "room_id": room.json()["id"],
+            "occupancy_start": "2026-12-01",
+        },
+    )
+    assert second.status_code == 409
+
+
+def test_pg_resident_lifecycle_actions_preserve_status_history(client):
+    headers = register_and_login(client)
+    property_response = client.post(
+        "/api/v1/properties",
+        headers=headers,
+        json={
+            "name": "PG Lifecycle",
+            "property_type": "pg",
+            "address": "2 PG Road",
+            "city": "City",
+            "state": "State",
+            "country": "India",
+            "postal_code": "123456",
+            "contact_number": "9999999999",
+        },
+    )
+    property_id = property_response.json()["id"]
+    room_type = client.post(
+        f"/api/v1/properties/{property_id}/room-types",
+        headers=headers,
+        json={"name": "Shared", "max_occupancy": 2},
+    )
+    room = client.post(
+        f"/api/v1/properties/{property_id}/rooms",
+        headers=headers,
+        json={"identifier": "301", "room_type_id": room_type.json()["id"], "capacity": 2},
+    )
+    residents = []
+    for name in ("Resident One", "Resident Two"):
+        response = client.post(
+            f"/api/v1/properties/{property_id}/residents",
+            headers=headers,
+            json={
+                "full_name": name,
+                "phone_number": "7777777777",
+                "room_id": room.json()["id"],
+                "occupancy_start": "2020-12-01",
+            },
+        )
+        assert response.status_code == 201
+        assert response.json()["agreement_status"] == "confirmed"
+        residents.append(response.json())
+
+    moved_in = client.post(
+        f"/api/v1/properties/{property_id}/residents/{residents[0]['id']}/move-in",
+        headers=headers,
+    )
+    assert moved_in.status_code == 200
+    assert moved_in.json()["agreement_status"] == "moved_in"
+
+    moved_out = client.post(
+        f"/api/v1/properties/{property_id}/residents/{residents[0]['id']}/move-out",
+        headers=headers,
+    )
+    assert moved_out.status_code == 200
+    assert moved_out.json()["agreement_status"] == "moved_out"
+    assert moved_out.json()["is_active"] is False
+
+    cancelled = client.post(
+        f"/api/v1/properties/{property_id}/residents/{residents[1]['id']}/cancel",
+        headers=headers,
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json()["agreement_status"] == "cancelled"
+    assert cancelled.json()["is_active"] is False
+
+    listed = client.get(f"/api/v1/properties/{property_id}/residents", headers=headers)
+    assert {resident["agreement_status"] for resident in listed.json()} == {"moved_out", "cancelled"}
+
+
+def test_pg_resident_moves_in_automatically_on_occupancy_start(client):
+    headers = register_and_login(client)
+    property_response = client.post(
+        "/api/v1/properties",
+        headers=headers,
+        json={
+            "name": "PG Scheduled Move-in",
+            "property_type": "pg",
+            "address": "3 PG Road",
+            "city": "City",
+            "state": "State",
+            "country": "India",
+            "postal_code": "123456",
+            "contact_number": "9999999999",
+        },
+    )
+    property_id = property_response.json()["id"]
+    room_type = client.post(
+        f"/api/v1/properties/{property_id}/room-types",
+        headers=headers,
+        json={"name": "Single", "max_occupancy": 1},
+    )
+    room = client.post(
+        f"/api/v1/properties/{property_id}/rooms",
+        headers=headers,
+        json={"identifier": "401", "room_type_id": room_type.json()["id"], "capacity": 1},
+    )
+    resident = client.post(
+        f"/api/v1/properties/{property_id}/residents",
+        headers=headers,
+        json={
+            "full_name": "Scheduled Resident",
+            "phone_number": "7777777777",
+            "room_id": room.json()["id"],
+            "occupancy_start": (date.today() + timedelta(days=1)).isoformat(),
+        },
+    )
+    assert resident.status_code == 201
+    assert resident.json()["agreement_status"] == "confirmed"
+
+    before_move_in = client.get(f"/api/v1/properties/{property_id}/residents", headers=headers)
+    assert before_move_in.json()[0]["agreement_status"] == "confirmed"
+
+    updated = client.patch(
+        f"/api/v1/properties/{property_id}/residents/{resident.json()['id']}",
+        headers=headers,
+        json={"occupancy_start": date.today().isoformat()},
+    )
+    assert updated.status_code == 200
+    on_move_in_date = client.get(f"/api/v1/properties/{property_id}/residents", headers=headers)
+    assert on_move_in_date.json()[0]["agreement_status"] == "moved_in"
+    assert on_move_in_date.json()[0]["is_active"] is True
+
+
+def test_apartment_resident_can_be_managed_without_a_room(client):
+    headers = register_and_login(client)
+    property_response = client.post(
+        "/api/v1/properties",
+        headers=headers,
+        json={
+            "name": "City Apartment",
+            "property_type": "apartment",
+            "address": "10 Apartment Road",
+            "city": "City",
+            "state": "State",
+            "country": "India",
+            "postal_code": "123456",
+            "contact_number": "9999999999",
+        },
+    )
+    property_id = property_response.json()["id"]
+    resident_response = client.post(
+        f"/api/v1/properties/{property_id}/residents",
+        headers=headers,
+        json={
+            "full_name": "Apartment Resident",
+            "phone_number": "5555555555",
+            "occupancy_start": "2026-12-01",
+        },
+    )
+    assert resident_response.status_code == 201
+    assert resident_response.json()["room_id"] is None
+
+    move_out = client.post(
+        f"/api/v1/properties/{property_id}/residents/{resident_response.json()['id']}/move-out",
+        headers=headers,
+        params={"move_out_date": "2026-12-04"},
+    )
+    assert move_out.status_code == 200
+    assert move_out.json()["is_active"] is False
+
+
+def test_apartment_room_creation_is_disabled(client):
+    headers = register_and_login(client)
+    property_response = client.post(
+        "/api/v1/properties",
+        headers=headers,
+        json={
+            "name": "Apartment No Rooms",
+            "property_type": "apartment",
+            "address": "20 Apartment Road",
+            "city": "City",
+            "state": "State",
+            "country": "India",
+            "postal_code": "123456",
+            "contact_number": "9999999999",
+        },
+    )
+    property_id = property_response.json()["id"]
+    room_type = client.post(
+        f"/api/v1/properties/{property_id}/room-types",
+        headers=headers,
+        json={"name": "Unit", "max_occupancy": 1},
+    )
+    response = client.post(
+        f"/api/v1/properties/{property_id}/rooms",
+        headers=headers,
+        json={"identifier": "A1", "room_type_id": room_type.json()["id"], "capacity": 1},
+    )
+    assert response.status_code == 409
+
+
+def test_room_delete_is_allowed_only_without_booking_or_resident_history(client):
+    headers, property_id, room_id, _guest_id = create_hotel_fixture(client)
+    deleted = client.delete(
+        f"/api/v1/properties/{property_id}/rooms/{room_id}",
+        headers=headers,
+    )
+    assert deleted.status_code == 204
+
+
+def test_room_with_history_cannot_be_deleted(client):
+    headers, property_id, room_id, guest_id = create_hotel_fixture(client)
+    client.post(
+        f"/api/v1/properties/{property_id}/bookings",
+        headers=headers,
+        json={
+            "guest_id": guest_id,
+            "room_id": room_id,
+            "check_in": "2027-01-10",
+            "check_out": "2027-01-12",
+            "number_of_guests": 1,
+            "total_amount": 5000,
+        },
+    )
+    deleted = client.delete(
+        f"/api/v1/properties/{property_id}/rooms/{room_id}",
+        headers=headers,
+    )
+    assert deleted.status_code == 409
+
+
+def test_archived_room_type_cannot_be_assigned_to_new_rooms(client):
+    headers, property_id, _room_id, _guest_id = create_hotel_fixture(client)
+    room_types = client.get(
+        f"/api/v1/properties/{property_id}/room-types?include_archived=true",
+        headers=headers,
+    )
+    room_type_id = room_types.json()[0]["id"]
+    archived = client.post(
+        f"/api/v1/properties/{property_id}/room-types/{room_type_id}/archive",
+        headers=headers,
+    )
+    assert archived.status_code == 200
+    rejected = client.post(
+        f"/api/v1/properties/{property_id}/rooms",
+        headers=headers,
+        json={"identifier": "102", "room_type_id": room_type_id, "capacity": 2},
+    )
+    assert rejected.status_code == 409
+
+
+def test_room_with_current_booking_cannot_be_archived(client):
+    headers, property_id, room_id, guest_id = create_hotel_fixture(client)
+    today = date.today()
+    booking = client.post(
+        f"/api/v1/properties/{property_id}/bookings",
+        headers=headers,
+        json={
+            "guest_id": guest_id,
+            "room_id": room_id,
+            "check_in": today.isoformat(),
+            "check_out": (today + timedelta(days=1)).isoformat(),
+            "number_of_guests": 1,
+            "total_amount": "1200.50",
+        },
+    )
+    assert booking.status_code == 201
+    assert str(booking.json()["total_amount"]) == "1200.50"
+    assert "advance_payment" not in booking.json()
+
+    archived = client.post(
+        f"/api/v1/properties/{property_id}/rooms/{room_id}/archive",
+        headers=headers,
+    )
+    assert archived.status_code == 409
+
+
+def test_resident_allocations_use_exclusive_end_dates(client):
+    headers = register_and_login(client)
+    property_response = client.post(
+        "/api/v1/properties",
+        headers=headers,
+        json={
+            "name": "PG Capacity",
+            "property_type": "pg",
+            "address": "4 PG Road",
+            "city": "City",
+            "state": "State",
+            "country": "India",
+            "postal_code": "123456",
+            "contact_number": "9999999999",
+        },
+    )
+    property_id = property_response.json()["id"]
+    room_type = client.post(
+        f"/api/v1/properties/{property_id}/room-types",
+        headers=headers,
+        json={"name": "Single", "max_occupancy": 1},
+    )
+    room = client.post(
+        f"/api/v1/properties/{property_id}/rooms",
+        headers=headers,
+        json={"identifier": "501", "room_type_id": room_type.json()["id"], "capacity": 1},
+    )
+    room_id = room.json()["id"]
+    today = date.today()
+    first = client.post(
+        f"/api/v1/properties/{property_id}/residents",
+        headers=headers,
+        json={
+            "full_name": "First Resident",
+            "phone_number": "7777777777",
+            "room_id": room_id,
+            "occupancy_start": today.isoformat(),
+            "occupancy_end": (today + timedelta(days=3)).isoformat(),
+        },
+    )
+    consecutive = client.post(
+        f"/api/v1/properties/{property_id}/residents",
+        headers=headers,
+        json={
+            "full_name": "Next Resident",
+            "phone_number": "6666666666",
+            "room_id": room_id,
+            "occupancy_start": (today + timedelta(days=3)).isoformat(),
+            "occupancy_end": (today + timedelta(days=5)).isoformat(),
+        },
+    )
+    overlap = client.post(
+        f"/api/v1/properties/{property_id}/residents",
+        headers=headers,
+        json={
+            "full_name": "Overlapping Resident",
+            "phone_number": "5555555555",
+            "room_id": room_id,
+            "occupancy_start": (today + timedelta(days=2)).isoformat(),
+            "occupancy_end": (today + timedelta(days=4)).isoformat(),
+        },
+    )
+    assert first.status_code == 201
+    assert consecutive.status_code == 201
+    assert overlap.status_code == 409
+
+
+def test_archived_property_allows_existing_booking_checkout(client):
+    headers, property_id, room_id, guest_id = create_hotel_fixture(client)
+    today = date.today()
+    booking = client.post(
+        f"/api/v1/properties/{property_id}/bookings",
+        headers=headers,
+        json={
+            "guest_id": guest_id,
+            "room_id": room_id,
+            "check_in": today.isoformat(),
+            "check_out": (today + timedelta(days=1)).isoformat(),
+            "number_of_guests": 1,
+            "total_amount": "100.00",
+        },
+    )
+    assert booking.status_code == 201
+    assert "advance_payment" not in booking.json()
+    archived = client.post(f"/api/v1/properties/{property_id}/archive", headers=headers)
+    assert archived.status_code == 200
+
+    checked_in = client.post(
+        f"/api/v1/properties/{property_id}/bookings/{booking.json()['id']}/check-in",
+        headers=headers,
+    )
+    assert checked_in.status_code == 200
+    assert checked_in.json()["status"] == "checked_in"
+    checked_out = client.post(
+        f"/api/v1/properties/{property_id}/bookings/{booking.json()['id']}/check-out",
+        headers=headers,
+    )
+    assert checked_out.status_code == 200
+    assert checked_out.json()["status"] == "checked_out"
+    assert checked_out.json()["total_amount"] == booking.json()["total_amount"]
+    assert "advance_payment" not in checked_out.json()
+
+
+def test_booking_rejects_removed_advance_payment_field(client):
+    headers, property_id, room_id, guest_id = create_hotel_fixture(client)
+    response = client.post(
+        f"/api/v1/properties/{property_id}/bookings",
+        headers=headers,
+        json={
+            "guest_id": guest_id,
+            "room_id": room_id,
+            "check_in": "2027-03-10",
+            "check_out": "2027-03-12",
+            "number_of_guests": 1,
+            "total_amount": "1250.00",
+            "advance_payment": "200.00",
+        },
+    )
+    assert response.status_code == 422
