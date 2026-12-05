@@ -1,4 +1,5 @@
 from datetime import date
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -7,9 +8,10 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import get_current_user
-from app.models.occupancy import Booking, Guest, Resident
+from app.models.occupancy import Booking, Guest, RentPayment, Resident
 from app.models.property import Property
 from app.models.room import Room
+from app.models.room_type import RoomType
 from app.models.user import User
 from app.schemas.occupancy import (
     BookingCreate,
@@ -17,6 +19,8 @@ from app.schemas.occupancy import (
     BookingUpdate,
     GuestCreate,
     GuestResponse,
+    RentPaymentResponse,
+    RentPaymentStatusUpdate,
     ResidentCreate,
     ResidentResponse,
     ResidentUpdate,
@@ -87,6 +91,50 @@ def validate_resident_capacity(
         statement = statement.where(Resident.id != exclude_resident_id)
     if db.scalar(statement) >= room.capacity:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Room capacity is already allocated for these dates")
+
+
+def get_resident_rent(
+    db: Session,
+    property_record: Property,
+    resident: Resident,
+) -> Decimal | None:
+    if property_record.property_type == "apartment":
+        return property_record.apartment_monthly_rent
+    if property_record.property_type != "pg" or resident.room_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Rent payments are only available for apartment and PG residents with a room assignment",
+        )
+
+    room = db.get(Room, resident.room_id)
+    if room is None or room.property_id != property_record.id:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Resident room assignment is unavailable")
+    room_type = db.get(RoomType, room.room_type_id)
+    if room_type is None or room_type.property_id != property_record.id:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Resident room type is unavailable")
+    return room_type.monthly_rent
+
+
+def update_rent_payment_due_status(payment: RentPayment, today: date) -> None:
+    if payment.status in {"paid", "waived"}:
+        return
+    due_date = (
+        date(payment.year, payment.month, payment.rent_due_day)
+        if payment.rent_due_day is not None
+        else None
+    )
+    payment.status = "overdue" if due_date is not None and today > due_date else "due"
+
+
+def find_resident(
+    db: Session,
+    property_id: UUID,
+    resident_id: UUID,
+) -> Resident:
+    resident = db.get(Resident, resident_id)
+    if resident is None or resident.property_id != property_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resident not found")
+    return resident
 
 
 @router.get("/guests", response_model=list[GuestResponse])
@@ -350,6 +398,141 @@ def list_residents(
     if active_only:
         statement = statement.where(Resident.is_active.is_(True))
     return list(db.scalars(statement.order_by(Resident.occupancy_start)))
+
+
+@router.get(
+    "/residents/{resident_id}/rent-payments",
+    response_model=list[RentPaymentResponse],
+)
+def list_rent_payments(
+    property_id: UUID,
+    resident_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    property_record = owned_property(property_id, db, current_user)
+    if property_record.property_type not in {"pg", "apartment"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Rent payments are only available for PG and apartment properties",
+        )
+
+    move_in_due_residents(db)
+    resident = find_resident(db, property_id, resident_id)
+    monthly_rent = get_resident_rent(db, property_record, resident)
+    today = date.today()
+    last_eligible_date = min(today, resident.occupancy_end) if resident.occupancy_end else today
+    can_generate_payments = (
+        resident.agreement_status in {"moved_in", "moved_out"}
+        and resident.occupancy_start <= last_eligible_date
+    )
+    existing_payments = list(
+        db.scalars(
+            select(RentPayment)
+            .where(
+                RentPayment.property_id == property_id,
+                RentPayment.resident_id == resident_id,
+            )
+            .order_by(RentPayment.year, RentPayment.month)
+        )
+    )
+    payment_by_period = {
+        (payment.year, payment.month): payment
+        for payment in existing_payments
+    }
+
+    if can_generate_payments:
+        year = resident.occupancy_start.year
+        month = resident.occupancy_start.month
+        while (year, month) <= (last_eligible_date.year, last_eligible_date.month):
+            payment = payment_by_period.get((year, month))
+            if payment is None:
+                payment = RentPayment(
+                    property_id=property_id,
+                    resident_id=resident_id,
+                    year=year,
+                    month=month,
+                    rent_amount=monthly_rent,
+                    rent_due_day=property_record.rent_due_day,
+                    status="due",
+                )
+                db.add(payment)
+                payment_by_period[(year, month)] = payment
+            else:
+                if payment.rent_amount is None and monthly_rent is not None:
+                    payment.rent_amount = monthly_rent
+                if payment.rent_due_day is None and property_record.rent_due_day is not None:
+                    payment.rent_due_day = property_record.rent_due_day
+            update_rent_payment_due_status(payment, today)
+
+            if month == 12:
+                year += 1
+                month = 1
+            else:
+                month += 1
+
+    for payment in existing_payments:
+        update_rent_payment_due_status(payment, today)
+
+    db.commit()
+    return list(
+        db.scalars(
+            select(RentPayment)
+            .where(
+                RentPayment.property_id == property_id,
+                RentPayment.resident_id == resident_id,
+            )
+            .order_by(RentPayment.year, RentPayment.month)
+        )
+    )
+
+
+@router.patch(
+    "/residents/{resident_id}/rent-payments/{payment_id}",
+    response_model=RentPaymentResponse,
+)
+def update_rent_payment_status(
+    property_id: UUID,
+    resident_id: UUID,
+    payment_id: UUID,
+    payload: RentPaymentStatusUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    property_record = owned_property(property_id, db, current_user)
+    require_active_property(property_record)
+    if property_record.property_type not in {"pg", "apartment"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Rent payments are only available for PG and apartment properties",
+        )
+    resident = find_resident(db, property_id, resident_id)
+    payment = db.scalar(
+        select(RentPayment).where(
+            RentPayment.id == payment_id,
+            RentPayment.property_id == property_id,
+            RentPayment.resident_id == resident.id,
+        )
+    )
+    if payment is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Rent payment not found")
+
+    update_rent_payment_due_status(payment, date.today())
+    if payment.status not in {"due", "overdue"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only due or overdue rent payments can be updated",
+        )
+    if payment.rent_amount is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Configure the resident's monthly rent before recording a payment",
+        )
+
+    payment.status = payload.status
+    db.commit()
+    db.refresh(payment)
+    return payment
 
 
 @router.post("/residents", response_model=ResidentResponse, status_code=status.HTTP_201_CREATED)

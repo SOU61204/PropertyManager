@@ -938,6 +938,185 @@ def test_archived_property_allows_existing_booking_checkout(client):
     assert "advance_payment" not in checked_out.json()
 
 
+def test_pg_rent_payments_use_room_type_rent_and_persist_actions(client):
+    headers = register_and_login(client)
+    property_response = client.post(
+        "/api/v1/properties",
+        headers=headers,
+        json={
+            "name": "PG Rent Payments",
+            "property_type": "pg",
+            "address": "5 PG Road",
+            "city": "City",
+            "state": "State",
+            "country": "India",
+            "postal_code": "123456",
+            "contact_number": "9999999999",
+        },
+    )
+    property_id = property_response.json()["id"]
+    rental_settings = client.patch(
+        f"/api/v1/properties/{property_id}/rental-agreement",
+        headers=headers,
+        json={"rent_due_day": 15},
+    )
+    assert rental_settings.status_code == 200
+
+    room_type = client.post(
+        f"/api/v1/properties/{property_id}/room-types",
+        headers=headers,
+        json={"name": "Shared", "max_occupancy": 2},
+    )
+    assert room_type.status_code == 201
+    room_type_update = client.patch(
+        f"/api/v1/properties/{property_id}/room-types/{room_type.json()['id']}",
+        headers=headers,
+        json={"monthly_rent": "1250.00"},
+    )
+    assert room_type_update.status_code == 200
+    room = client.post(
+        f"/api/v1/properties/{property_id}/rooms",
+        headers=headers,
+        json={
+            "identifier": "601",
+            "room_type_id": room_type.json()["id"],
+            "capacity": 2,
+        },
+    )
+    assert room.status_code == 201
+
+    today = date.today()
+    previous_month = date(today.year, today.month, 1) - timedelta(days=1)
+    occupancy_start = previous_month.replace(day=1)
+    resident = client.post(
+        f"/api/v1/properties/{property_id}/residents",
+        headers=headers,
+        json={
+            "full_name": "Rent Resident",
+            "phone_number": "7777777777",
+            "room_id": room.json()["id"],
+            "occupancy_start": occupancy_start.isoformat(),
+        },
+    )
+    assert resident.status_code == 201
+    resident_id = resident.json()["id"]
+
+    payments_response = client.get(
+        f"/api/v1/properties/{property_id}/residents/{resident_id}/rent-payments",
+        headers=headers,
+    )
+    assert payments_response.status_code == 200
+    payments = payments_response.json()
+    assert [(payment["year"], payment["month"]) for payment in payments] == [
+        (previous_month.year, previous_month.month),
+        (today.year, today.month),
+    ]
+    assert all(payment["rent_amount"] == "1250.00" for payment in payments)
+    previous_payment = payments[0]
+    current_payment = payments[1]
+    assert previous_payment["status"] == "overdue"
+    expected_current_status = (
+        "overdue"
+        if today > date(today.year, today.month, 15)
+        else "due"
+    )
+    assert current_payment["status"] == expected_current_status
+
+    paid = client.patch(
+        f"/api/v1/properties/{property_id}/residents/{resident_id}/rent-payments/{previous_payment['id']}",
+        headers=headers,
+        json={"status": "paid"},
+    )
+    waived = client.patch(
+        f"/api/v1/properties/{property_id}/residents/{resident_id}/rent-payments/{current_payment['id']}",
+        headers=headers,
+        json={"status": "waived"},
+    )
+    assert paid.status_code == 200
+    assert paid.json()["status"] == "paid"
+    assert waived.status_code == 200
+    assert waived.json()["status"] == "waived"
+
+    repeated_update = client.patch(
+        f"/api/v1/properties/{property_id}/residents/{resident_id}/rent-payments/{previous_payment['id']}",
+        headers=headers,
+        json={"status": "waived"},
+    )
+    assert repeated_update.status_code == 409
+    persisted = client.get(
+        f"/api/v1/properties/{property_id}/residents/{resident_id}/rent-payments",
+        headers=headers,
+    )
+    assert [payment["status"] for payment in persisted.json()] == ["paid", "waived"]
+
+
+def test_apartment_rent_payments_require_configured_rent(client):
+    headers = register_and_login(client)
+    property_response = client.post(
+        "/api/v1/properties",
+        headers=headers,
+        json={
+            "name": "Apartment Rent Payments",
+            "property_type": "apartment",
+            "address": "6 Apartment Road",
+            "city": "City",
+            "state": "State",
+            "country": "India",
+            "postal_code": "123456",
+            "contact_number": "9999999999",
+        },
+    )
+    property_id = property_response.json()["id"]
+    today = date.today()
+    resident = client.post(
+        f"/api/v1/properties/{property_id}/residents",
+        headers=headers,
+        json={
+            "full_name": "Apartment Resident",
+            "phone_number": "6666666666",
+            "occupancy_start": date(today.year, today.month, 1).isoformat(),
+        },
+    )
+    assert resident.status_code == 201
+    resident_id = resident.json()["id"]
+
+    payments_response = client.get(
+        f"/api/v1/properties/{property_id}/residents/{resident_id}/rent-payments",
+        headers=headers,
+    )
+    assert payments_response.status_code == 200
+    payment = payments_response.json()[0]
+    assert payment["rent_amount"] is None
+    assert payment["status"] == "due"
+
+    unconfigured_update = client.patch(
+        f"/api/v1/properties/{property_id}/residents/{resident_id}/rent-payments/{payment['id']}",
+        headers=headers,
+        json={"status": "paid"},
+    )
+    assert unconfigured_update.status_code == 409
+
+    rental_settings = client.patch(
+        f"/api/v1/properties/{property_id}/rental-agreement",
+        headers=headers,
+        json={"rent_due_day": 15, "apartment_monthly_rent": "850.00"},
+    )
+    assert rental_settings.status_code == 200
+    configured_payments = client.get(
+        f"/api/v1/properties/{property_id}/residents/{resident_id}/rent-payments",
+        headers=headers,
+    )
+    assert configured_payments.status_code == 200
+    configured_payment = configured_payments.json()[0]
+    assert configured_payment["rent_amount"] == "850.00"
+    expected_status = (
+        "overdue"
+        if today > date(today.year, today.month, 15)
+        else "due"
+    )
+    assert configured_payment["status"] == expected_status
+
+
 def test_booking_rejects_removed_advance_payment_field(client):
     headers, property_id, room_id, guest_id = create_hotel_fixture(client)
     response = client.post(

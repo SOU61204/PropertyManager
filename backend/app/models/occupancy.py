@@ -2,7 +2,20 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, Uuid, func
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -91,6 +104,44 @@ class Resident(Base):
     occupancy_end: Mapped[date | None] = mapped_column(Date, nullable=True)
     agreement_status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class RentPayment(Base):
+    __tablename__ = "rent_payments"
+    __table_args__ = (
+        UniqueConstraint("resident_id", "year", "month", name="uq_rent_payment_resident_period"),
+        CheckConstraint("year >= 1", name="ck_rent_payment_year"),
+        CheckConstraint("month >= 1 AND month <= 12", name="ck_rent_payment_month"),
+        CheckConstraint(
+            "rent_amount IS NULL OR rent_amount >= 0",
+            name="ck_rent_payment_amount",
+        ),
+        CheckConstraint(
+            "rent_due_day IS NULL OR rent_due_day IN (1, 5, 10, 15)",
+            name="ck_rent_payment_due_day",
+        ),
+        CheckConstraint(
+            "status IN ('due', 'overdue', 'paid', 'waived')",
+            name="ck_rent_payment_status",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    property_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("properties.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    resident_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("residents.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    year: Mapped[int] = mapped_column(Integer, nullable=False)
+    month: Mapped[int] = mapped_column(Integer, nullable=False)
+    rent_amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    rent_due_day: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="due")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()

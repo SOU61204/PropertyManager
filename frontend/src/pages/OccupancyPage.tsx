@@ -4,6 +4,7 @@ import { Plus } from 'lucide-react'
 import { useOutletContext, useSearchParams } from 'react-router-dom'
 import { api } from '../api/client'
 import { BookingForm, type BookingFormPayload } from '../components/BookingForm'
+import { ResidentRentPaymentsPanel } from '../components/ResidentRentPaymentsPanel'
 import type { Booking, Guest, Property, Resident, Room } from '../types'
 
 export function OccupancyPage() {
@@ -14,10 +15,15 @@ export function OccupancyPage() {
   const requestedRoomId = searchParams.get('roomId') ?? undefined
   const [tab, setTab] = useState<'bookings' | 'residents'>('bookings')
   const [modal, setModal] = useState<'guest' | 'booking' | 'resident' | null>(null)
+  const [selectedRentResident, setSelectedRentResident] = useState<Resident | null>(null)
   const [error, setError] = useState('')
   const [bookingActionError, setBookingActionError] = useState('')
   const [residentActionError, setResidentActionError] = useState('')
   const queryClient = useQueryClient()
+
+  useEffect(() => {
+    setSelectedRentResident(null)
+  }, [propertyId])
 
   const propertyQuery = useQuery({
     queryKey: ['property', propertyId],
@@ -172,6 +178,7 @@ export function OccupancyPage() {
             onMoveIn={(residentId) => moveIn.mutate(residentId)}
             onMoveOut={(residentId) => moveOut.mutate(residentId)}
             onCancel={(residentId) => cancelResident.mutate(residentId)}
+            onRentClick={setSelectedRentResident}
           />
         ) : (
         <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -181,7 +188,15 @@ export function OccupancyPage() {
               <article key={resident.id} className="rounded-xl border border-slate-200 bg-white p-5">
                 <div className="flex items-start justify-between">
                   <div>
-                    <h2 className="font-semibold">{resident.full_name}</h2>
+                    <h2 className="font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRentResident(resident)}
+                        className="text-left text-indigo-700 hover:underline"
+                      >
+                        {resident.full_name}
+                      </button>
+                    </h2>
                     <p className="mt-1 text-sm text-slate-500">{room ? `Room ${room.identifier} · ` : ''}{resident.phone_number}</p>
                   </div>
                   <span className={`rounded-full px-2 py-1 text-xs ${resident.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{resident.is_active ? 'Active' : 'Moved out'}</span>
@@ -213,6 +228,13 @@ export function OccupancyPage() {
             {modal === 'resident' && <ResidentForm rooms={roomsQuery.data ?? []} preferredRoomId={requestedRoomId} propertyType={propertyQuery.data?.property_type ?? 'pg'} onSubmit={(payload) => createResident.mutate(payload)} pending={createResident.isPending} error={error} />}
           </aside>
         </div>
+      )}
+      {selectedRentResident && (
+        <ResidentRentPaymentsPanel
+          propertyId={propertyId}
+          resident={selectedRentResident}
+          onClose={() => setSelectedRentResident(null)}
+        />
       )}
     </div>
   )
@@ -383,6 +405,7 @@ function ResidentList({
   onMoveIn,
   onMoveOut,
   onCancel,
+  onRentClick,
 }: {
   residents: Resident[]
   rooms: Room[]
@@ -390,6 +413,7 @@ function ResidentList({
   onMoveIn: (id: string) => void
   onMoveOut: (id: string) => void
   onCancel: (id: string) => void
+  onRentClick: (resident: Resident) => void
 }) {
   const [search, setSearch] = useState('')
   const normalizedSearch = search.trim().toLowerCase()
@@ -439,7 +463,15 @@ function ResidentList({
                   const eligibleToCancel = status === 'draft' || status === 'confirmed'
                   return (
                     <tr key={resident.id}>
-                      <td className="px-5 py-4 font-medium text-slate-900">{resident.full_name}</td>
+                      <td className="px-5 py-4 font-medium text-slate-900">
+                        <button
+                          type="button"
+                          onClick={() => onRentClick(resident)}
+                          className="text-left text-indigo-700 hover:underline"
+                        >
+                          {resident.full_name}
+                        </button>
+                      </td>
                       <td className="px-5 py-4 text-slate-600">{room?.identifier ?? '—'}</td>
                       <td className="px-5 py-4 text-slate-600">{resident.phone_number}</td>
                       <td className="px-5 py-4 text-slate-600">{resident.occupancy_start} → {resident.occupancy_end ?? 'Ongoing'}</td>

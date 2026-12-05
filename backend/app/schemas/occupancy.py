@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 BookingStatus = Literal["pending", "confirmed", "checked_in", "checked_out", "cancelled"]
 ResidentCreateStatus = Literal["draft", "confirmed"]
+RentPaymentStatus = Literal["due", "overdue", "paid", "waived"]
 
 
 class GuestCreate(BaseModel):
@@ -119,3 +120,18 @@ class ResidentResponse(BaseModel):
     is_active: bool
     created_at: datetime
     model_config = {"from_attributes": True}
+
+
+class RentPaymentResponse(BaseModel):
+    id: UUID
+    resident_id: UUID
+    year: int
+    month: int
+    rent_amount: Decimal | None
+    status: RentPaymentStatus
+
+    model_config = {"from_attributes": True}
+
+
+class RentPaymentStatusUpdate(BaseModel):
+    status: Literal["paid", "waived"]

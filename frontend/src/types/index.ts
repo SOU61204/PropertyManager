@@ -91,6 +91,15 @@ export type Resident = {
   created_at: string
 }
 
+export type RentPayment = {
+  id: string
+  resident_id: string
+  year: number
+  month: number
+  rent_amount: string | null
+  status: 'due' | 'overdue' | 'paid' | 'waived'
+}
+
 export type RentDueDay = 1 | 5 | 10 | 15
 
 export type RentalRoomType = {
