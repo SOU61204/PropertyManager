@@ -8,6 +8,7 @@ from app.api.v1.auth import router as auth_router
 from app.api.v1.properties import router as properties_router
 from app.api.v1.rooms import router as rooms_router
 from app.api.v1.occupancy import router as occupancy_router
+from app.api.v1.rental_agreement import router as rental_agreement_router
 from app.core.config import get_settings
 from app.core.database import Base, engine
 from app.models import occupancy, property, room, room_type, user
@@ -59,6 +60,7 @@ app.include_router(auth_router, prefix="/api/v1")
 app.include_router(properties_router, prefix="/api/v1")
 app.include_router(rooms_router, prefix="/api/v1")
 app.include_router(occupancy_router, prefix="/api/v1")
+app.include_router(rental_agreement_router, prefix="/api/v1")
 
 
 @app.get("/health")

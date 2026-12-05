@@ -116,8 +116,17 @@ def upgrade() -> None:
             "total_amount >= 0 AND advance_payment >= 0",
         )
 
+    # Existing databases may not have the original date constraint.
+    # Drop it only when it actually exists.
+    resident_checks = {
+        constraint.get("name")
+        for constraint in sa.inspect(op.get_bind()).get_check_constraints("residents")
+    }
+
     with op.batch_alter_table("residents") as batch:
-        batch.drop_constraint("ck_resident_dates", type_="check")
+        if "ck_resident_dates" in resident_checks:
+            batch.drop_constraint("ck_resident_dates", type_="check")
+
         batch.create_check_constraint(
             "ck_resident_dates",
             "occupancy_end IS NULL OR occupancy_end > occupancy_start",

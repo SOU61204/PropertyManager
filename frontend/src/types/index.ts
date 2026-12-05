@@ -30,6 +30,7 @@ export type RoomType = {
   name: string
   max_occupancy: number
   default_price?: number
+  monthly_rent: string | null
   description?: string
   amenities?: string
   is_active: boolean
@@ -88,4 +89,25 @@ export type Resident = {
   agreement_status: string
   is_active: boolean
   created_at: string
+}
+
+export type RentDueDay = 1 | 5 | 10 | 15
+
+export type RentalRoomType = {
+  id: string
+  name: string
+  monthly_rent: string | null
+}
+
+export type RentalAgreement = {
+  property_id: string
+  property_type: 'pg' | 'apartment'
+  rent_due_day: RentDueDay | null
+  apartment_monthly_rent: string | null
+  room_types: RentalRoomType[]
+}
+
+export type RentalAgreementUpdate = {
+  rent_due_day?: RentDueDay | null
+  apartment_monthly_rent?: number | null
 }

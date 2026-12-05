@@ -13,6 +13,7 @@ import {
 import { useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api/client'
 import { BookingForm, type BookingFormDates, type BookingFormPayload } from '../components/BookingForm'
+import { RentalAgreementPanel } from '../components/RentalAgreementPanel'
 import type { Booking, Guest, Property, Resident, Room, RoomType } from '../types'
 
 export function PropertyDashboardPage() {
@@ -27,6 +28,7 @@ export function PropertyDashboardPage() {
   const [roomSearch, setRoomSearch] = useState('')
   const [roomTypeFilter, setRoomTypeFilter] = useState('')
   const [roomSort, setRoomSort] = useState<'identifier-asc' | 'identifier-desc' | 'type-asc'>('identifier-asc')
+  const [showRentalAgreement, setShowRentalAgreement] = useState(false)
 
   useEffect(() => {
     if (propertyId) {
@@ -322,6 +324,14 @@ export function PropertyDashboardPage() {
             <UserRound className="mr-2 h-4 w-4" />
             {property.property_type === 'hotel' ? 'Create booking' : 'Add resident'}
           </button>
+          {property.property_type !== 'hotel' && (
+            <button
+              onClick={() => setShowRentalAgreement(true)}
+              className="inline-flex items-center gap-2 rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+            >
+              Rental Agreement
+            </button>
+          )}
         </div>
       </div>
 
@@ -713,6 +723,13 @@ export function PropertyDashboardPage() {
             </div>
           </aside>
         </div>
+      )}
+
+      {showRentalAgreement && (
+        <RentalAgreementPanel
+          propertyId={property.id}
+          onClose={() => setShowRentalAgreement(false)}
+        />
       )}
     </div>
   )

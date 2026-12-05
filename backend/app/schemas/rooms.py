@@ -17,6 +17,12 @@ class RoomTypeUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
     max_occupancy: int | None = Field(default=None, ge=1)
     default_price: Decimal | None = Field(default=None, ge=Decimal("0"))
+    monthly_rent: Decimal | None = Field(
+        default=None,
+        ge=Decimal("0"),
+        max_digits=12,
+        decimal_places=2,
+    )
     description: str | None = None
     amenities: str | None = None
     is_active: bool | None = None
@@ -28,6 +34,7 @@ class RoomTypeResponse(BaseModel):
     name: str
     max_occupancy: int
     default_price: Decimal | None
+    monthly_rent: Decimal | None
     description: str | None
     amenities: str | None
     is_active: bool
