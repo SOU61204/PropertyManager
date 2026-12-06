@@ -125,6 +125,8 @@ class ResidentResponse(BaseModel):
 class RentPaymentResponse(BaseModel):
     id: UUID
     resident_id: UUID
+    room_type_id: UUID | None
+    room_type_name: str | None
     year: int
     month: int
     rent_amount: Decimal | None

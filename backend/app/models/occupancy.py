@@ -137,6 +137,10 @@ class RentPayment(Base):
     resident_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("residents.id", ondelete="CASCADE"), index=True, nullable=False
     )
+    room_type_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("room_types.id", ondelete="SET NULL"), nullable=True
+    )
+    room_type_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     year: Mapped[int] = mapped_column(Integer, nullable=False)
     month: Mapped[int] = mapped_column(Integer, nullable=False)
     rent_amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)

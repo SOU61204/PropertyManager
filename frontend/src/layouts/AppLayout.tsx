@@ -1,4 +1,4 @@
-import { BedDouble, Building2, LayoutDashboard, LogOut, Menu, Users } from 'lucide-react'
+import { BarChart3, BedDouble, Building2, LayoutDashboard, LogOut, Menu, Users } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
@@ -55,6 +55,7 @@ export function AppLayout() {
     { to: '/properties', label: 'Properties', icon: Building2 },
     { to: '/rooms', label: 'Rooms', icon: BedDouble },
     { to: '/occupancy', label: 'Occupancy', icon: Users },
+    { to: '/revenue', label: 'Revenue', icon: BarChart3 },
   ]
 
   return (

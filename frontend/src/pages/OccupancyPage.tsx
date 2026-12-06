@@ -78,6 +78,7 @@ export function OccupancyPage() {
     queryClient.invalidateQueries({ queryKey: ['guests', propertyId] })
     queryClient.invalidateQueries({ queryKey: ['bookings', propertyId] })
     queryClient.invalidateQueries({ queryKey: ['residents', propertyId] })
+    queryClient.invalidateQueries({ queryKey: ['revenue', propertyId] })
   }
 
   const createGuest = useMutation({

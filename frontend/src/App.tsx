@@ -9,6 +9,7 @@ import { PropertiesPage } from './pages/PropertiesPage'
 import { RoomsPage } from './pages/RoomsPage'
 import { OccupancyPage } from './pages/OccupancyPage'
 import { PropertyDashboardPage } from './pages/PropertyDashboardPage'
+import { RevenuePage } from './pages/RevenuePage'
 
 export default function App() {
   return (
@@ -23,6 +24,7 @@ export default function App() {
             <Route path="/properties/:propertyId/dashboard" element={<PropertyDashboardPage />} />
             <Route path="/rooms" element={<RoomsPage />} />
             <Route path="/occupancy" element={<OccupancyPage />} />
+            <Route path="/revenue" element={<RevenuePage />} />
           </Route>
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />

@@ -1012,6 +1012,8 @@ def test_pg_rent_payments_use_room_type_rent_and_persist_actions(client):
         (today.year, today.month),
     ]
     assert all(payment["rent_amount"] == "1250.00" for payment in payments)
+    assert all(payment["room_type_id"] == room_type.json()["id"] for payment in payments)
+    assert all(payment["room_type_name"] == "Shared" for payment in payments)
     previous_payment = payments[0]
     current_payment = payments[1]
     assert previous_payment["status"] == "overdue"
@@ -1108,13 +1110,366 @@ def test_apartment_rent_payments_require_configured_rent(client):
     )
     assert configured_payments.status_code == 200
     configured_payment = configured_payments.json()[0]
-    assert configured_payment["rent_amount"] == "850.00"
+    assert configured_payment["rent_amount"] is None
     expected_status = (
         "overdue"
         if today > date(today.year, today.month, 15)
         else "due"
     )
     assert configured_payment["status"] == expected_status
+
+    new_resident = client.post(
+        f"/api/v1/properties/{property_id}/residents",
+        headers=headers,
+        json={
+            "full_name": "New Apartment Resident",
+            "phone_number": "5555555555",
+            "occupancy_start": date(today.year, today.month, 1).isoformat(),
+        },
+    )
+    assert new_resident.status_code == 201
+    new_resident_payments = client.get(
+        f"/api/v1/properties/{property_id}/residents/{new_resident.json()['id']}/rent-payments",
+        headers=headers,
+    )
+    assert new_resident_payments.status_code == 200
+    assert new_resident_payments.json()[0]["rent_amount"] == "850.00"
+
+
+def test_hotel_revenue_uses_checked_out_bookings_and_calendar_month_length(client):
+    headers, property_id, room_id, guest_id = create_hotel_fixture(client)
+    room_types = client.get(
+        f"/api/v1/properties/{property_id}/room-types",
+        headers=headers,
+    )
+    assert room_types.status_code == 200
+    room_type_id = room_types.json()[0]["id"]
+    updated_type = client.patch(
+        f"/api/v1/properties/{property_id}/room-types/{room_type_id}",
+        headers=headers,
+        json={"default_price": "10.00"},
+    )
+    assert updated_type.status_code == 200
+    updated_room = client.patch(
+        f"/api/v1/properties/{property_id}/rooms/{room_id}",
+        headers=headers,
+        json={"custom_price": "12.50"},
+    )
+    assert updated_room.status_code == 200
+
+    for year, month, days in (
+        (2025, 1, 31),
+        (2025, 2, 28),
+        (2024, 2, 29),
+        (2025, 4, 30),
+    ):
+        response = client.get(
+            f"/api/v1/properties/{property_id}/revenue",
+            headers=headers,
+            params={"year": year, "month": month},
+        )
+        assert response.status_code == 200
+        assert response.json()["ideal_revenue"] == f"{12.50 * days:.2f}"
+        assert response.json()["generated_revenue"] == "0.00"
+        assert response.json()["achievement_percentage"] == "0.00"
+
+    booking_ids = []
+    today = date.today()
+    for offset, amount in (
+        (0, "123.45"),
+        (1, "50.00"),
+        (2, "999.00"),
+    ):
+        check_in = today + timedelta(days=offset)
+        check_out = today + timedelta(days=offset + 1)
+        booking = client.post(
+            f"/api/v1/properties/{property_id}/bookings",
+            headers=headers,
+            json={
+                "guest_id": guest_id,
+                "room_id": room_id,
+                "check_in": check_in.isoformat(),
+                "check_out": check_out.isoformat(),
+                "number_of_guests": 1,
+                "total_amount": amount,
+            },
+        )
+        assert booking.status_code == 201
+        booking_ids.append(booking.json()["id"])
+
+    for booking_id in booking_ids[:2]:
+        checked_in = client.patch(
+            f"/api/v1/properties/{property_id}/bookings/{booking_id}",
+            headers=headers,
+            json={"status": "checked_in"},
+        )
+        assert checked_in.status_code == 200
+        checked_out = client.post(
+            f"/api/v1/properties/{property_id}/bookings/{booking_id}/check-out",
+            headers=headers,
+        )
+        assert checked_out.status_code == 200
+        assert checked_out.json()["status"] == "checked_out"
+
+    report = client.get(
+        f"/api/v1/properties/{property_id}/revenue",
+        headers=headers,
+        params={"year": today.year, "month": today.month},
+    )
+    assert report.status_code == 200
+    assert report.json()["generated_revenue"] == "173.45"
+    assert report.json()["breakdown"][0]["generated_revenue"] == "173.45"
+    assert "payment confirmation is not recorded separately" in report.json()["generated_revenue_basis"]
+
+
+def test_pg_revenue_uses_paid_occupants_and_active_room_capacity(client):
+    headers = register_and_login(client)
+    property_response = client.post(
+        "/api/v1/properties",
+        headers=headers,
+        json={
+            "name": "PG Revenue",
+            "property_type": "pg",
+            "address": "7 PG Road",
+            "city": "City",
+            "state": "State",
+            "country": "India",
+            "postal_code": "123456",
+            "contact_number": "9999999999",
+        },
+    )
+    property_id = property_response.json()["id"]
+    today = date.today()
+    start = date(today.year, today.month, 1).isoformat()
+    resident_ids = []
+    room_type_ids = {}
+    for name, rent, identifier, capacity in (
+        ("Single", "100.00", "701", 2),
+        ("Suite", "200.00", "702", 1),
+    ):
+        room_type = client.post(
+            f"/api/v1/properties/{property_id}/room-types",
+            headers=headers,
+            json={"name": name, "max_occupancy": capacity},
+        )
+        assert room_type.status_code == 201
+        room_type_id = room_type.json()["id"]
+        room_type_ids[name] = room_type_id
+        updated_type = client.patch(
+            f"/api/v1/properties/{property_id}/room-types/{room_type_id}",
+            headers=headers,
+            json={"monthly_rent": rent},
+        )
+        assert updated_type.status_code == 200
+        room = client.post(
+            f"/api/v1/properties/{property_id}/rooms",
+            headers=headers,
+            json={"identifier": identifier, "room_type_id": room_type_id, "capacity": capacity},
+        )
+        assert room.status_code == 201
+        number_to_add = 2 if name == "Single" else 1
+        for index in range(number_to_add):
+            resident = client.post(
+                f"/api/v1/properties/{property_id}/residents",
+                headers=headers,
+                json={
+                    "full_name": f"{name} Resident {index + 1}",
+                    "phone_number": "7777777777",
+                    "room_id": room.json()["id"],
+                    "occupancy_start": start,
+                },
+            )
+            assert resident.status_code == 201
+            resident_ids.append(resident.json()["id"])
+
+    payment_ids = []
+    for resident_id in resident_ids:
+        payments = client.get(
+            f"/api/v1/properties/{property_id}/residents/{resident_id}/rent-payments",
+            headers=headers,
+        )
+        assert payments.status_code == 200
+        payment_ids.append((resident_id, payments.json()[0]))
+
+    paid_response = client.patch(
+        f"/api/v1/properties/{property_id}/residents/{payment_ids[0][0]}/rent-payments/{payment_ids[0][1]['id']}",
+        headers=headers,
+        json={"status": "paid"},
+    )
+    waived_response = client.patch(
+        f"/api/v1/properties/{property_id}/residents/{payment_ids[2][0]}/rent-payments/{payment_ids[2][1]['id']}",
+        headers=headers,
+        json={"status": "waived"},
+    )
+    assert paid_response.status_code == 200
+    assert waived_response.status_code == 200
+
+    changed_rate = client.patch(
+        f"/api/v1/properties/{property_id}/room-types/{room_type_ids['Single']}",
+        headers=headers,
+        json={"monthly_rent": "125.00"},
+    )
+    assert changed_rate.status_code == 200
+
+    response = client.get(
+        f"/api/v1/properties/{property_id}/revenue",
+        headers=headers,
+        params={"year": today.year, "month": today.month},
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["generated_revenue"] == "125.00"
+    assert result["ideal_revenue"] == "450.00"
+    assert result["achievement_percentage"] == "27.78"
+    by_name = {item["category"]: item for item in result["breakdown"]}
+    assert by_name["Single"]["generated_revenue"] == "125.00"
+    assert by_name["Single"]["ideal_revenue"] == "250.00"
+    assert by_name["Single"]["active_capacity"] == 2
+    assert by_name["Suite"]["generated_revenue"] == "0.00"
+    assert by_name["Suite"]["ideal_revenue"] == "200.00"
+    assert result["trend"][today.month - 1]["generated_revenue"] == "125.00"
+    assert result["trend"][today.month - 1]["ideal_revenue"] == "450.00"
+    unchanged_payment = client.get(
+        f"/api/v1/properties/{property_id}/residents/{payment_ids[0][0]}/rent-payments",
+        headers=headers,
+    )
+    assert unchanged_payment.status_code == 200
+    assert unchanged_payment.json()[0]["rent_amount"] == "100.00"
+
+
+def test_revenue_reports_missing_ideal_prices_and_is_owner_scoped(client):
+    headers, hotel_id, _, _ = create_hotel_fixture(client)
+    other_registration = client.post(
+        "/api/v1/auth/register",
+        json={"full_name": "Revenue Other", "email": "revenue-other@example.com", "password": "password123"},
+    )
+    assert other_registration.status_code == 201
+    other_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "revenue-other@example.com", "password": "password123"},
+    )
+    other_headers = {"Authorization": f"Bearer {other_login.json()['access_token']}"}
+    forbidden = client.get(f"/api/v1/properties/{hotel_id}/revenue", headers=other_headers)
+    assert forbidden.status_code == 404
+
+    pg = client.post(
+        "/api/v1/properties",
+        headers=headers,
+        json={
+            "name": "Unpriced PG",
+            "property_type": "pg",
+            "address": "8 PG Road",
+            "city": "City",
+            "state": "State",
+            "country": "India",
+            "postal_code": "123456",
+            "contact_number": "9999999999",
+        },
+    )
+    property_id = pg.json()["id"]
+    room_type = client.post(
+        f"/api/v1/properties/{property_id}/room-types",
+        headers=headers,
+        json={"name": "Unpriced type", "max_occupancy": 2},
+    )
+    room = client.post(
+        f"/api/v1/properties/{property_id}/rooms",
+        headers=headers,
+        json={"identifier": "801", "room_type_id": room_type.json()["id"], "capacity": 2},
+    )
+    assert room.status_code == 201
+    response = client.get(
+        f"/api/v1/properties/{property_id}/revenue",
+        headers=headers,
+        params={"year": date.today().year, "month": date.today().month},
+    )
+    assert response.status_code == 200
+    assert response.json()["generated_revenue"] == "0.00"
+    assert response.json()["ideal_revenue"] is None
+    assert response.json()["achievement_percentage"] is None
+    assert response.json()["missing_price_items"] == ["Unpriced type"]
+
+
+def test_apartment_annual_revenue_sums_only_paid_rent_records(client):
+    headers = register_and_login(client)
+    property_response = client.post(
+        "/api/v1/properties",
+        headers=headers,
+        json={
+            "name": "Apartment Revenue",
+            "property_type": "apartment",
+            "address": "9 Apartment Road",
+            "city": "City",
+            "state": "State",
+            "country": "India",
+            "postal_code": "123456",
+            "contact_number": "9999999999",
+        },
+    )
+    property_id = property_response.json()["id"]
+    today = date.today()
+    rent_settings = client.patch(
+        f"/api/v1/properties/{property_id}/rental-agreement",
+        headers=headers,
+        json={"rent_due_day": 1, "apartment_monthly_rent": "500.00"},
+    )
+    assert rent_settings.status_code == 200
+    resident_ids = []
+    for name in ("Annual Resident One", "Annual Resident Two"):
+        resident = client.post(
+            f"/api/v1/properties/{property_id}/residents",
+            headers=headers,
+            json={
+                "full_name": name,
+                "phone_number": "5555555555",
+                "occupancy_start": date(today.year, 1, 1).isoformat(),
+            },
+        )
+        assert resident.status_code == 201
+        resident_ids.append(resident.json()["id"])
+
+    first_payments = client.get(
+        f"/api/v1/properties/{property_id}/residents/{resident_ids[0]}/rent-payments",
+        headers=headers,
+    )
+    second_payments = client.get(
+        f"/api/v1/properties/{property_id}/residents/{resident_ids[1]}/rent-payments",
+        headers=headers,
+    )
+    assert first_payments.status_code == second_payments.status_code == 200
+    first_rows = first_payments.json()
+    current_period_payment = next(
+        payment for payment in second_payments.json()
+        if payment["year"] == today.year and payment["month"] == today.month
+    )
+    january = next(
+        payment for payment in first_rows
+        if payment["year"] == today.year and payment["month"] == 1
+    )
+    paid = client.patch(
+        f"/api/v1/properties/{property_id}/residents/{resident_ids[0]}/rent-payments/{january['id']}",
+        headers=headers,
+        json={"status": "paid"},
+    )
+    current_paid = client.patch(
+        f"/api/v1/properties/{property_id}/residents/{resident_ids[1]}/rent-payments/{current_period_payment['id']}",
+        headers=headers,
+        json={"status": "paid"},
+    )
+    assert paid.status_code == current_paid.status_code == 200
+
+    response = client.get(
+        f"/api/v1/properties/{property_id}/revenue",
+        headers=headers,
+        params={"year": today.year},
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["generated_revenue"] == "1000.00"
+    assert result["ideal_revenue"] == "6000.00"
+    assert result["breakdown"][0]["generated_revenue"] == "1000.00"
+    assert len(result["trend"]) == 5
+    assert result["trend"][-1]["year"] == today.year
 
 
 def test_booking_rejects_removed_advance_payment_field(client):

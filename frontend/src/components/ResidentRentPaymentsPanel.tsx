@@ -46,7 +46,12 @@ export function ResidentRentPaymentsPanel({
           body: JSON.stringify({ status }),
         },
       ),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey }),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey }),
+        queryClient.invalidateQueries({ queryKey: ['revenue', propertyId] }),
+      ])
+    },
   })
 
   return (

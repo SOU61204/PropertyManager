@@ -28,6 +28,14 @@ Hotel bookings store one total room amount. The previous advance-payment field h
 
 Resident rent history is generated from the move-in month through the current month. Monthly amounts are snapshotted from the apartment rent setting or the PG resident's room-type rent; unpaid entries become overdue after the configured monthly due day. Paid and waived statuses are persisted, and payment actions remain unavailable until rent is configured.
 
+### Revenue reporting
+
+The authenticated `GET /api/v1/properties/{property_id}/revenue` endpoint reports revenue only for properties owned by the current user. Hotels and PGs accept `year` and `month` query parameters and return a monthly breakdown plus a trend for all 12 months of that year. Apartments accept `year` and return annual totals and a five-year trend. If no period is supplied, the current year and (for monthly reports) month are used.
+
+Generated hotel revenue is the total booking amount for bookings with `checked_out` status, attributed to the checkout month. The booking model does not record payment confirmation separately, so this figure must not be interpreted as verified cash collected. Ideal hotel revenue uses active rooms' nightly prices (`custom_price` takes precedence over the room-type default) times the number of nights in the selected month; any unpriced active room makes the ideal total incomplete.
+
+Generated PG revenue uses each room type's configured monthly rent multiplied by the number of occupants with a `paid` rent record whose occupancy overlaps the selected month; due, overdue, and waived records are excluded. PG ideal revenue multiplies each room type's configured monthly rent by the summed capacity of its active rooms. Historical paid records without room-type attribution use their saved rent amount. Apartment generated revenue includes only rent-payment records marked `paid`, and ideal revenue is the configured monthly rent multiplied by 12. Missing configuration is reported as unavailable rather than treated as zero. Migration `20261206_009` adds nullable room-type snapshots to rent-payment records; old records remain unattributed because their historical room type cannot be determined reliably.
+
 Existing databases must be upgraded before using roomless apartment residents. For a database initialized by an earlier SQLite development version that used `create_all` and has no `alembic_version` table, mark its existing schema at revision `20261204_003` first, then run `python -m alembic upgrade head`.
 
 Tests:

@@ -91,6 +91,7 @@ export function PropertyDashboardPage() {
         queryClient.invalidateQueries({ queryKey: ['bookings', propertyId] }),
         queryClient.invalidateQueries({ queryKey: ['rooms', propertyId] }),
         queryClient.invalidateQueries({ queryKey: ['guests', propertyId] }),
+        queryClient.invalidateQueries({ queryKey: ['revenue', propertyId] }),
       ])
       setSelectedCalendarDate(booking.check_in)
       setBookingDates({ checkIn: booking.check_in, checkOut: booking.check_out })
@@ -335,6 +336,7 @@ export function PropertyDashboardPage() {
         </div>
       </div>
 
+      <>
       {property.property_type === 'apartment' ? (
         <div className="mt-6 grid gap-4 sm:grid-cols-2">
           <MetricCard label="Current residents" value={currentResidents.length} icon={<UserRound className="h-5 w-5" />} tone="amber" />
@@ -724,6 +726,7 @@ export function PropertyDashboardPage() {
           </aside>
         </div>
       )}
+      </>
 
       {showRentalAgreement && (
         <RentalAgreementPanel

@@ -93,13 +93,13 @@ def validate_resident_capacity(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Room capacity is already allocated for these dates")
 
 
-def get_resident_rent(
+def get_resident_rent_details(
     db: Session,
     property_record: Property,
     resident: Resident,
-) -> Decimal | None:
+) -> tuple[Decimal | None, UUID | None, str | None]:
     if property_record.property_type == "apartment":
-        return property_record.apartment_monthly_rent
+        return property_record.apartment_monthly_rent, None, None
     if property_record.property_type != "pg" or resident.room_id is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -112,7 +112,7 @@ def get_resident_rent(
     room_type = db.get(RoomType, room.room_type_id)
     if room_type is None or room_type.property_id != property_record.id:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Resident room type is unavailable")
-    return room_type.monthly_rent
+    return room_type.monthly_rent, room_type.id, room_type.name
 
 
 def update_rent_payment_due_status(payment: RentPayment, today: date) -> None:
@@ -419,7 +419,11 @@ def list_rent_payments(
 
     move_in_due_residents(db)
     resident = find_resident(db, property_id, resident_id)
-    monthly_rent = get_resident_rent(db, property_record, resident)
+    monthly_rent, room_type_id, room_type_name = get_resident_rent_details(
+        db,
+        property_record,
+        resident,
+    )
     today = date.today()
     last_eligible_date = min(today, resident.occupancy_end) if resident.occupancy_end else today
     can_generate_payments = (
@@ -450,6 +454,8 @@ def list_rent_payments(
                 payment = RentPayment(
                     property_id=property_id,
                     resident_id=resident_id,
+                    room_type_id=room_type_id,
+                    room_type_name=room_type_name,
                     year=year,
                     month=month,
                     rent_amount=monthly_rent,
@@ -458,11 +464,6 @@ def list_rent_payments(
                 )
                 db.add(payment)
                 payment_by_period[(year, month)] = payment
-            else:
-                if payment.rent_amount is None and monthly_rent is not None:
-                    payment.rent_amount = monthly_rent
-                if payment.rent_due_day is None and property_record.rent_due_day is not None:
-                    payment.rent_due_day = property_record.rent_due_day
             update_rent_payment_due_status(payment, today)
 
             if month == 12:
