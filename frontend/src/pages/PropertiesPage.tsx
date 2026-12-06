@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Archive, Building2, Pencil, Plus, RotateCcw } from 'lucide-react'
+import { Building2, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api/client'
 import type { Property } from '../types'
@@ -52,9 +52,9 @@ export function PropertiesPage() {
     },
   })
 
-  const archiveMutation = useMutation({
+  const deleteMutation = useMutation({
     mutationFn: (propertyId: string) =>
-      api<Property>(`/properties/${propertyId}/archive`, { method: 'POST' }),
+      api<void>(`/properties/${propertyId}`, { method: 'DELETE' }),
     onSuccess: (_, propertyId) => {
       const remainingProperties = data.filter((property) => property.id !== propertyId && property.is_active)
       const wasSelected = localStorage.getItem('selected_property_id') === propertyId
@@ -67,7 +67,7 @@ export function PropertiesPage() {
       setPropertyActionError('')
       queryClient.invalidateQueries({ queryKey: ['properties'] })
     },
-    onError: (err) => setPropertyActionError(err instanceof Error ? err.message : 'Unable to archive property'),
+    onError: (err) => setPropertyActionError(err instanceof Error ? err.message : 'Unable to delete property'),
   })
 
   const restoreMutation = useMutation({
@@ -242,23 +242,7 @@ export function PropertiesPage() {
               </div>
               <p className="mt-4 text-sm text-slate-600">{property.address}</p>
               <p className="mt-1 text-sm text-slate-500">{property.city}, {property.state} {property.postal_code}</p>
-              {property.is_active ? (
-                <button
-                  type="button"
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    if (window.confirm(`Archive "${property.name}"? Its rooms and history will be kept, but it will no longer accept new bookings or resident allocations.`)) {
-                      archiveMutation.mutate(property.id)
-                    }
-                  }}
-                  onKeyDown={(event) => event.stopPropagation()}
-                  disabled={archiveMutation.isPending}
-                  className="mt-5 flex items-center text-sm font-medium text-amber-700 hover:text-amber-800 disabled:opacity-50"
-                >
-                  <Archive className="mr-2 h-4 w-4" />
-                  Archive property
-                </button>
-              ) : (
+              {!property.is_active && (
                 <button
                   type="button"
                   onClick={(event) => {
@@ -273,6 +257,21 @@ export function PropertiesPage() {
                   Restore property
                 </button>
               )}
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  if (window.confirm(`Permanently delete "${property.name}" and all its rooms, bookings, residents, guests, and rent records? This cannot be undone.`)) {
+                    deleteMutation.mutate(property.id)
+                  }
+                }}
+                onKeyDown={(event) => event.stopPropagation()}
+                disabled={deleteMutation.isPending}
+                className="mt-5 flex items-center text-sm font-medium text-red-600 hover:text-red-700 disabled:opacity-50"
+              >
+                <Trash2 className="mr-2 h-4 w-4" />
+                Delete property
+              </button>
             </article>
           ))}
         </div>

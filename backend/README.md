@@ -20,7 +20,7 @@ API documentation: `http://localhost:8000/docs`
 
 The backend runs idempotent lifecycle sweeps every minute: confirmed hotel bookings become checked in on their check-in date, active bookings become checked out on their checkout date, and confirmed PG residents become moved in on their occupancy start date. Booking, availability, and resident-list requests also apply due status changes, so the lifecycle catches up if the scheduler was delayed or the service restarted.
 
-Deleting a property archives it instead of removing its rooms and occupancy history. Archived properties are hidden from the default list, can be viewed with `include_archived=true`, and can be restored. New bookings and resident allocations are rejected for archived properties, while existing booking and resident lifecycle actions remain available.
+Deleting a property permanently removes the property and its associated rooms, room types, guests, bookings, residents, and rent-payment history; this cannot be undone. Legacy archived properties remain hidden from the default list, can be viewed with `include_archived=true`, and can still be restored. New bookings and resident allocations are rejected for those archived properties, while existing booking and resident lifecycle actions remain available.
 
 SQLite migrations enforce booking date overlap with triggers; PostgreSQL uses an exclusion constraint. Booking amounts are stored as decimal values, and resident occupancy end dates are exclusive.
 

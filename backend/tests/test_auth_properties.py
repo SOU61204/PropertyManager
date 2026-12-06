@@ -1,4 +1,12 @@
 from datetime import date, timedelta
+from uuid import UUID
+
+from sqlalchemy import func, select
+
+from app.core.database import get_db
+from app.models.occupancy import Booking, Guest, RentPayment, Resident
+from app.models.room import Room
+from app.models.room_type import RoomType
 
 
 def register_and_login(client):
@@ -97,8 +105,21 @@ def test_property_archive_preserves_history_and_can_be_restored(client):
     assert client.get("/api/v1/properties", headers=headers).json()[0]["id"] == property_id
 
 
-def test_property_delete_is_owner_scoped(client):
-    headers, property_id, _room_id, _guest_id = create_hotel_fixture(client)
+def test_property_delete_is_owner_scoped_and_removes_associated_records(client):
+    headers, property_id, room_id, guest_id = create_hotel_fixture(client)
+    booking = client.post(
+        f"/api/v1/properties/{property_id}/bookings",
+        headers=headers,
+        json={
+            "guest_id": guest_id,
+            "room_id": room_id,
+            "check_in": "2027-02-01",
+            "check_out": "2027-02-03",
+            "number_of_guests": 1,
+            "total_amount": 4000,
+        },
+    )
+    assert booking.status_code == 201
     other_registration = client.post(
         "/api/v1/auth/register",
         json={"full_name": "Other Owner", "email": "other-owner@example.com", "password": "password123"},
@@ -113,9 +134,80 @@ def test_property_delete_is_owner_scoped(client):
     response = client.delete(f"/api/v1/properties/{property_id}", headers=other_headers)
     assert response.status_code == 404
     assert client.get(f"/api/v1/properties/{property_id}", headers=headers).status_code == 200
-    archived = client.delete(f"/api/v1/properties/{property_id}", headers=headers)
-    assert archived.status_code == 204
-    assert client.get(f"/api/v1/properties/{property_id}", headers=headers).json()["is_active"] is False
+    deleted = client.delete(f"/api/v1/properties/{property_id}", headers=headers)
+    assert deleted.status_code == 204
+    assert client.get(f"/api/v1/properties/{property_id}", headers=headers).status_code == 404
+
+    db_override = client.app.dependency_overrides[get_db]()
+    db = next(db_override)
+    try:
+        property_uuid = UUID(property_id)
+        for model in (Booking, RentPayment, Resident, Guest, Room, RoomType):
+            assert db.scalar(
+                select(func.count()).select_from(model).where(model.property_id == property_uuid)
+            ) == 0
+    finally:
+        db_override.close()
+
+
+def test_property_delete_removes_pg_residents_and_rent_payments(client):
+    headers = register_and_login(client)
+    property_response = client.post(
+        "/api/v1/properties",
+        headers=headers,
+        json={
+            "name": "PG to Delete",
+            "property_type": "pg",
+            "address": "4 PG Road",
+            "city": "City",
+            "state": "State",
+            "country": "India",
+            "postal_code": "123456",
+            "contact_number": "9999999999",
+        },
+    )
+    property_id = property_response.json()["id"]
+    room_type = client.post(
+        f"/api/v1/properties/{property_id}/room-types",
+        headers=headers,
+        json={"name": "Single", "max_occupancy": 1, "monthly_rent": "900.00"},
+    )
+    room = client.post(
+        f"/api/v1/properties/{property_id}/rooms",
+        headers=headers,
+        json={"identifier": "401", "room_type_id": room_type.json()["id"], "capacity": 1},
+    )
+    resident = client.post(
+        f"/api/v1/properties/{property_id}/residents",
+        headers=headers,
+        json={
+            "full_name": "Resident to Delete",
+            "phone_number": "7777777777",
+            "room_id": room.json()["id"],
+            "occupancy_start": date.today().isoformat(),
+        },
+    )
+    assert resident.status_code == 201
+    payments = client.get(
+        f"/api/v1/properties/{property_id}/residents/{resident.json()['id']}/rent-payments",
+        headers=headers,
+    )
+    assert payments.status_code == 200
+    assert payments.json()
+
+    deleted = client.delete(f"/api/v1/properties/{property_id}", headers=headers)
+    assert deleted.status_code == 204
+
+    db_override = client.app.dependency_overrides[get_db]()
+    db = next(db_override)
+    try:
+        property_uuid = UUID(property_id)
+        for model in (Resident, RentPayment, Room, RoomType):
+            assert db.scalar(
+                select(func.count()).select_from(model).where(model.property_id == property_uuid)
+            ) == 0
+    finally:
+        db_override.close()
 
 
 def test_property_requires_authentication(client):

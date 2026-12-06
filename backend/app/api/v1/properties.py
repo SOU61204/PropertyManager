@@ -1,12 +1,15 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import get_current_user
+from app.models.occupancy import Booking, Guest, RentPayment, Resident
 from app.models.property import Property
+from app.models.room import Room
+from app.models.room_type import RoomType
 from app.models.user import User
 from app.schemas.property import PropertyCreate, PropertyResponse, PropertyUpdate
 
@@ -123,5 +126,7 @@ def delete_property(
     current_user: User = Depends(get_current_user),
 ):
     property_record = get_owned_property(property_id, db, current_user.id)
-    property_record.is_active = False
+    for model in (Booking, RentPayment, Resident, Guest, Room, RoomType):
+        db.execute(delete(model).where(model.property_id == property_id))
+    db.delete(property_record)
     db.commit()
