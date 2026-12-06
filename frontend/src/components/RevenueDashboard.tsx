@@ -41,10 +41,9 @@ const monthOptions = Array.from({ length: 12 }, (_, index) => ({
   label: new Date(2024, index, 1).toLocaleDateString(undefined, { month: 'long' }),
 }))
 
-export function RevenueDashboard({ propertyId, propertyType, onSetRoomPrices }: {
+export function RevenueDashboard({ propertyId, propertyType }: {
   propertyId: string
   propertyType: Property['property_type']
-  onSetRoomPrices?: () => void
 }) {
   const now = new Date()
   const [year, setYear] = useState(now.getFullYear())
@@ -72,15 +71,6 @@ export function RevenueDashboard({ propertyId, propertyType, onSetRoomPrices }: 
           </p>
         </div>
         <div className="flex flex-wrap items-end gap-3">
-          {onSetRoomPrices && (
-            <button
-              type="button"
-              onClick={onSetRoomPrices}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-            >
-              Set room prices
-            </button>
-          )}
           {!isApartment && (
             <label className="text-sm font-medium text-slate-600">
               Month

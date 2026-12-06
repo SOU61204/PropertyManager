@@ -39,7 +39,7 @@ export function OccupancyPage() {
     if (requestedAction === 'booking' && propertyType === 'hotel') {
       setTab('bookings')
       setModal('booking')
-    } else if (requestedAction === 'resident') {
+    } else if (requestedAction === 'resident' && propertyType !== 'hotel') {
       setTab('residents')
       setModal('resident')
     }
@@ -153,7 +153,7 @@ export function OccupancyPage() {
             Hotel bookings
           </button>
         )}
-        {propertyType !== 'apartment' && (
+        {propertyType === 'pg' && (
           <button onClick={() => setTab('residents')} className={`px-4 py-2 text-sm font-medium ${tab === 'residents' ? 'border-b-2 border-indigo-600 text-indigo-700' : 'text-slate-500'}`}>Residents</button>
         )}
       </div>

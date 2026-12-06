@@ -13,6 +13,7 @@ import {
 import { useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api/client'
 import { BookingForm, type BookingFormDates, type BookingFormPayload } from '../components/BookingForm'
+import { HotelRoomPricingPanel } from '../components/HotelRoomPricingPanel'
 import { RentalAgreementPanel } from '../components/RentalAgreementPanel'
 import type { Booking, Guest, Property, Resident, Room, RoomType } from '../types'
 
@@ -29,6 +30,7 @@ export function PropertyDashboardPage() {
   const [roomTypeFilter, setRoomTypeFilter] = useState('')
   const [roomSort, setRoomSort] = useState<'identifier-asc' | 'identifier-desc' | 'type-asc'>('identifier-asc')
   const [showRentalAgreement, setShowRentalAgreement] = useState(false)
+  const [showHotelRoomPricing, setShowHotelRoomPricing] = useState(false)
 
   useEffect(() => {
     if (propertyId) {
@@ -37,6 +39,7 @@ export function PropertyDashboardPage() {
       setRoomSearch('')
       setRoomTypeFilter('')
       setRoomSort('identifier-asc')
+      setShowHotelRoomPricing(false)
     }
   }, [propertyId])
 
@@ -318,6 +321,16 @@ export function PropertyDashboardPage() {
               <Plus className="mr-2 h-4 w-4" /> Add room
             </button>
           )}
+          {property.property_type === 'hotel' && (
+            <button
+              onClick={() => setShowHotelRoomPricing(true)}
+              disabled={typesQuery.isLoading || typesQuery.isError}
+              title={typesQuery.isError ? 'Unable to load room types' : undefined}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              Set room prices
+            </button>
+          )}
           <button
             onClick={() => navigate(property.property_type === 'hotel' ? '/occupancy?action=booking' : '/occupancy?action=resident')}
             className="flex items-center rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white"
@@ -335,6 +348,11 @@ export function PropertyDashboardPage() {
           )}
         </div>
       </div>
+      {property.property_type === 'hotel' && typesQuery.isError && (
+        <p role="alert" className="mt-3 text-sm text-red-700">
+          {typesQuery.error instanceof Error ? typesQuery.error.message : 'Unable to load room types for pricing.'}
+        </p>
+      )}
 
       <>
       {property.property_type === 'apartment' ? (
@@ -732,6 +750,13 @@ export function PropertyDashboardPage() {
         <RentalAgreementPanel
           propertyId={property.id}
           onClose={() => setShowRentalAgreement(false)}
+        />
+      )}
+      {showHotelRoomPricing && property.property_type === 'hotel' && (
+        <HotelRoomPricingPanel
+          propertyId={property.id}
+          roomTypes={types}
+          onClose={() => setShowHotelRoomPricing(false)}
         />
       )}
     </div>

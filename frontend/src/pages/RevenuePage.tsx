@@ -1,18 +1,11 @@
-import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useOutletContext } from 'react-router-dom'
 import { api } from '../api/client'
-import { HotelRoomPricingPanel } from '../components/HotelRoomPricingPanel'
 import { RevenueDashboard } from '../components/RevenueDashboard'
-import type { Property, RoomType } from '../types'
+import type { Property } from '../types'
 
 export function RevenuePage() {
   const { selectedProperty: propertyId } = useOutletContext<{ selectedProperty: string }>()
-  const [showHotelRoomPricing, setShowHotelRoomPricing] = useState(false)
-
-  useEffect(() => {
-    setShowHotelRoomPricing(false)
-  }, [propertyId])
 
   const propertyQuery = useQuery({
     queryKey: ['property', propertyId],
@@ -20,11 +13,6 @@ export function RevenuePage() {
     enabled: Boolean(propertyId),
   })
   const property = propertyQuery.data
-  const roomTypesQuery = useQuery({
-    queryKey: ['room-types', propertyId],
-    queryFn: () => api<RoomType[]>(`/properties/${propertyId}/room-types?include_archived=true`),
-    enabled: Boolean(propertyId) && property?.property_type === 'hotel',
-  })
 
   if (!propertyId) {
     return (
@@ -54,27 +42,10 @@ export function RevenuePage() {
         </p>
         <h1 className="mt-1 text-2xl font-semibold">{property.name}</h1>
       </div>
-      {roomTypesQuery.isError && property.property_type === 'hotel' && (
-        <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
-          {roomTypesQuery.error instanceof Error ? roomTypesQuery.error.message : 'Unable to load hotel room types.'}
-        </p>
-      )}
       <RevenueDashboard
         propertyId={property.id}
         propertyType={property.property_type}
-        onSetRoomPrices={
-          property.property_type === 'hotel' && !roomTypesQuery.isLoading && !roomTypesQuery.isError
-            ? () => setShowHotelRoomPricing(true)
-            : undefined
-        }
       />
-      {showHotelRoomPricing && property.property_type === 'hotel' && (
-        <HotelRoomPricingPanel
-          propertyId={property.id}
-          roomTypes={roomTypesQuery.data ?? []}
-          onClose={() => setShowHotelRoomPricing(false)}
-        />
-      )}
     </div>
   )
 }
