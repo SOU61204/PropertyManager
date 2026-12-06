@@ -21,6 +21,10 @@ env/
 *.backup
 *backup*
 
+# Local occupant document uploads
+/uploads/
+/backend/uploads/
+
 # Node.js
 node_modules/
 dist/

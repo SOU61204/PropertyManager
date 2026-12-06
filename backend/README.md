@@ -38,6 +38,16 @@ Generated PG revenue uses each room type's configured monthly rent multiplied by
 
 Existing databases must be upgraded before using roomless apartment residents. For a database initialized by an earlier SQLite development version that used `create_all` and has no `alembic_version` table, mark its existing schema at revision `20261204_003` first, then run `python -m alembic upgrade head`.
 
+### Occupant documents
+
+Hotel guest and PG/apartment resident documents are stored outside the database. The database keeps private metadata and generated storage keys; authenticated document endpoints enforce property ownership and stream file contents without returning public URLs. Uploads accept PDF, JPG, JPEG, and PNG, validate extension, MIME type, and file signature, and default to a 10 MiB per-file limit and 10 files per request.
+
+Local development uses `DOCUMENT_STORAGE_BACKEND=local` and `DOCUMENT_STORAGE_DIR=./uploads`. Production can use a private Cloudflare R2 bucket with `DOCUMENT_STORAGE_BACKEND=r2`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_BUCKET_NAME`; optionally set `R2_ENDPOINT_URL`. Keep credentials outside source control and do not enable public bucket access. Run `python -m alembic upgrade head` to apply migration `20261207_010`; this adds document metadata and deletion-audit tables without changing or recreating existing booking, resident, or payment records.
+
+Retention is calculated from occupant lifecycle dates: checked-out guests and moved-out residents receive the configured one-year retention period; cancelled records use the configured shorter period. The owner is notified in-app when the retention deadline is reached, followed by a configurable grace period before deletion. Retention extensions and legal holds are managed from the Occupancy document panel. Storage deletion failures remain queued and are retried by the scheduled retention job. No email delivery service is configured.
+
+`DOCUMENT_BACKUP_RETENTION_DAYS` documents the required finite backup-retention period, but does not purge external database or object-store backups. Configure backup lifecycle policies separately; keep backup copies finite and ensure their retention does not exceed your legal and privacy requirements.
+
 Tests:
 
 ```powershell

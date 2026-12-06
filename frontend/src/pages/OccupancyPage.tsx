@@ -2,10 +2,31 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
 import { useOutletContext, useSearchParams } from 'react-router-dom'
-import { api } from '../api/client'
+import { api, apiMultipart } from '../api/client'
 import { BookingForm, type BookingFormPayload } from '../components/BookingForm'
+import { OccupantDocumentsPanel } from '../components/OccupantDocumentsPanel'
 import { ResidentRentPaymentsPanel } from '../components/ResidentRentPaymentsPanel'
 import type { Booking, Guest, Property, Resident, Room } from '../types'
+
+type DocumentSubject = {
+  type: 'guests' | 'residents'
+  id: string
+  name: string
+}
+
+type DocumentUploadResult = {
+  uploaded: unknown[]
+  failed: { filename: string }[]
+}
+
+type DocumentRetentionNotice = {
+  document_id: string
+  subject_type: 'guests' | 'residents'
+  subject_id: string
+  subject_name: string
+  original_filename: string
+  scheduled_deletion_at: string
+}
 
 export function OccupancyPage() {
   const { selectedProperty: propertyId } = useOutletContext<{ selectedProperty: string }>()
@@ -16,6 +37,8 @@ export function OccupancyPage() {
   const [tab, setTab] = useState<'bookings' | 'residents'>('bookings')
   const [modal, setModal] = useState<'guest' | 'booking' | 'resident' | null>(null)
   const [selectedRentResident, setSelectedRentResident] = useState<Resident | null>(null)
+  const [documentSubject, setDocumentSubject] = useState<DocumentSubject | null>(null)
+  const [documentNotice, setDocumentNotice] = useState('')
   const [error, setError] = useState('')
   const [bookingActionError, setBookingActionError] = useState('')
   const [residentActionError, setResidentActionError] = useState('')
@@ -23,6 +46,8 @@ export function OccupancyPage() {
 
   useEffect(() => {
     setSelectedRentResident(null)
+    setDocumentSubject(null)
+    setDocumentNotice('')
   }, [propertyId])
 
   const propertyQuery = useQuery({
@@ -73,12 +98,18 @@ export function OccupancyPage() {
     enabled: Boolean(propertyId),
     refetchInterval: 60_000,
   })
+  const documentNoticesQuery = useQuery({
+    queryKey: ['document-retention-notices', propertyId],
+    queryFn: () => api<DocumentRetentionNotice[]>(`/properties/${propertyId}/occupant-documents/retention-notices`),
+    enabled: Boolean(propertyId),
+  })
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['guests', propertyId] })
     queryClient.invalidateQueries({ queryKey: ['bookings', propertyId] })
     queryClient.invalidateQueries({ queryKey: ['residents', propertyId] })
     queryClient.invalidateQueries({ queryKey: ['revenue', propertyId] })
+    queryClient.invalidateQueries({ queryKey: ['document-retention-notices', propertyId] })
   }
 
   const createGuest = useMutation({
@@ -87,8 +118,27 @@ export function OccupancyPage() {
     onError: (err) => setError(err instanceof Error ? err.message : 'Unable to create guest'),
   })
   const createBooking = useMutation({
-    mutationFn: (payload: BookingFormPayload) => api<Booking>(`/properties/${propertyId}/bookings`, { method: 'POST', body: JSON.stringify(payload) }),
-    onSuccess: () => { invalidate(); setModal(null); setError('') },
+    mutationFn: ({ payload }: { payload: BookingFormPayload; documents: File[] }) =>
+      api<Booking>(`/properties/${propertyId}/bookings`, { method: 'POST', body: JSON.stringify(payload) }),
+    onSuccess: async (booking, variables) => {
+      invalidate()
+      setModal(null)
+      setError('')
+      if (variables.documents.length) {
+        const subject = { type: 'guests' as const, id: booking.guest_id, name: variables.payload.guest_name }
+        setDocumentSubject(subject)
+        try {
+          const result = await uploadOccupantDocuments(propertyId, subject.type, subject.id, variables.documents)
+          queryClient.invalidateQueries({ queryKey: ['occupant-documents', propertyId, subject.type, subject.id] })
+          setDocumentNotice(result.failed.length
+            ? `${result.failed.length} guest document upload${result.failed.length === 1 ? '' : 's'} failed. Retry from the document panel.`
+            : 'Guest documents uploaded.')
+        } catch (reason) {
+          queryClient.invalidateQueries({ queryKey: ['occupant-documents', propertyId, subject.type, subject.id] })
+          setDocumentNotice(reason instanceof Error ? reason.message : 'Booking was created, but document upload failed. Retry from the document panel.')
+        }
+      }
+    },
     onError: (err) => setError(err instanceof Error ? err.message : 'Unable to create booking'),
   })
   const bookingAction = useMutation({
@@ -101,8 +151,27 @@ export function OccupancyPage() {
     onError: (err) => setBookingActionError(err instanceof Error ? err.message : 'Unable to update booking'),
   })
   const createResident = useMutation({
-    mutationFn: (payload: Record<string, unknown>) => api<Resident>(`/properties/${propertyId}/residents`, { method: 'POST', body: JSON.stringify(payload) }),
-    onSuccess: () => { invalidate(); setModal(null); setError('') },
+    mutationFn: ({ payload }: { payload: Record<string, unknown>; documents: File[] }) =>
+      api<Resident>(`/properties/${propertyId}/residents`, { method: 'POST', body: JSON.stringify(payload) }),
+    onSuccess: async (resident, variables) => {
+      invalidate()
+      setModal(null)
+      setError('')
+      if (variables.documents.length) {
+        const subject = { type: 'residents' as const, id: resident.id, name: resident.full_name }
+        setDocumentSubject(subject)
+        try {
+          const result = await uploadOccupantDocuments(propertyId, subject.type, subject.id, variables.documents)
+          queryClient.invalidateQueries({ queryKey: ['occupant-documents', propertyId, subject.type, subject.id] })
+          setDocumentNotice(result.failed.length
+            ? `${result.failed.length} resident document upload${result.failed.length === 1 ? '' : 's'} failed. Retry from the document panel.`
+            : 'Resident documents uploaded.')
+        } catch (reason) {
+          queryClient.invalidateQueries({ queryKey: ['occupant-documents', propertyId, subject.type, subject.id] })
+          setDocumentNotice(reason instanceof Error ? reason.message : 'Resident was added, but document upload failed. Retry from the document panel.')
+        }
+      }
+    },
     onError: (err) => setError(err instanceof Error ? err.message : 'Unable to assign resident'),
   })
   const moveOut = useMutation({
@@ -160,6 +229,43 @@ export function OccupancyPage() {
 
       {bookingActionError && <div role="alert" className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{bookingActionError}</div>}
       {residentActionError && <div role="alert" className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{residentActionError}</div>}
+      {documentNotice && (
+        <div className="mt-4 flex items-start justify-between gap-3 rounded-lg bg-indigo-50 px-3 py-2 text-sm text-indigo-800">
+          <span>{documentNotice}</span>
+          <button type="button" onClick={() => setDocumentNotice('')} aria-label="Dismiss document message">×</button>
+        </div>
+      )}
+      {documentNoticesQuery.isError && (
+        <div role="alert" className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+          Unable to load document retention notices.
+        </div>
+      )}
+      {(documentNoticesQuery.data?.length ?? 0) > 0 && (
+        <section className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4">
+          <h2 className="font-medium text-amber-900">Document retention notice</h2>
+          <p className="mt-1 text-sm text-amber-800">These documents are in their retention grace period and are scheduled for deletion.</p>
+          <ul className="mt-3 space-y-2">
+            {documentNoticesQuery.data?.map((notice) => (
+              <li key={notice.document_id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                <span className="text-amber-900">
+                  {notice.subject_name} · {notice.original_filename} · deletion after {new Date(notice.scheduled_deletion_at).toLocaleDateString()}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setDocumentSubject({
+                    type: notice.subject_type,
+                    id: notice.subject_id,
+                    name: notice.subject_name,
+                  })}
+                  className="font-medium text-indigo-700 hover:underline"
+                >
+                  Review retention
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {tab === 'bookings' ? (
         <BookingList
@@ -169,6 +275,7 @@ export function OccupancyPage() {
           today={today}
           pending={bookingAction.isPending}
           onAction={(id, action) => bookingAction.mutate({ id, action })}
+          onDocumentsClick={(guestId, guestName) => setDocumentSubject({ type: 'guests', id: guestId, name: guestName })}
         />
       ) : (
         propertyType === 'pg' ? (
@@ -180,6 +287,7 @@ export function OccupancyPage() {
             onMoveOut={(residentId) => moveOut.mutate(residentId)}
             onCancel={(residentId) => cancelResident.mutate(residentId)}
             onRentClick={setSelectedRentResident}
+            onDocumentsClick={(resident) => setDocumentSubject({ type: 'residents', id: resident.id, name: resident.full_name })}
           />
         ) : (
         <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -203,6 +311,13 @@ export function OccupancyPage() {
                   <span className={`rounded-full px-2 py-1 text-xs ${resident.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{resident.is_active ? 'Active' : 'Moved out'}</span>
                 </div>
                 <p className="mt-4 text-sm text-slate-600">{resident.occupancy_start} → {resident.occupancy_end ?? 'Ongoing'}</p>
+                <button
+                  type="button"
+                  onClick={() => setDocumentSubject({ type: 'residents', id: resident.id, name: resident.full_name })}
+                  className="mt-3 text-xs font-medium text-indigo-700 hover:underline"
+                >
+                  Documents
+                </button>
                 {resident.is_active && <button onClick={() => moveOut.mutate(resident.id)} className="mt-4 text-xs font-medium text-red-600">Record move-out</button>}
               </article>
             )
@@ -221,12 +336,12 @@ export function OccupancyPage() {
                 rooms={roomsQuery.data ?? []}
                 bookings={bookingsQuery.data ?? []}
                 preferredRoomId={requestedRoomId}
-                onSubmit={(payload) => createBooking.mutate(payload)}
+                onSubmit={(payload, documents) => createBooking.mutate({ payload, documents })}
                 pending={createBooking.isPending}
                 error={error}
               />
             )}
-            {modal === 'resident' && <ResidentForm rooms={roomsQuery.data ?? []} preferredRoomId={requestedRoomId} propertyType={propertyQuery.data?.property_type ?? 'pg'} onSubmit={(payload) => createResident.mutate(payload)} pending={createResident.isPending} error={error} />}
+            {modal === 'resident' && <ResidentForm rooms={roomsQuery.data ?? []} preferredRoomId={requestedRoomId} propertyType={propertyQuery.data?.property_type ?? 'pg'} onSubmit={(payload, documents) => createResident.mutate({ payload, documents })} pending={createResident.isPending} error={error} />}
           </aside>
         </div>
       )}
@@ -235,6 +350,15 @@ export function OccupancyPage() {
           propertyId={propertyId}
           resident={selectedRentResident}
           onClose={() => setSelectedRentResident(null)}
+        />
+      )}
+      {documentSubject && (
+        <OccupantDocumentsPanel
+          propertyId={propertyId}
+          subjectType={documentSubject.type}
+          subjectId={documentSubject.id}
+          subjectName={documentSubject.name}
+          onClose={() => setDocumentSubject(null)}
         />
       )}
     </div>
@@ -248,6 +372,7 @@ function BookingList({
   today,
   pending,
   onAction,
+  onDocumentsClick,
 }: {
   bookings: Booking[]
   guests: Guest[]
@@ -255,6 +380,7 @@ function BookingList({
   today: string
   pending: boolean
   onAction: (id: string, action: 'cancel' | 'check-in' | 'check-out') => void
+  onDocumentsClick: (guestId: string, guestName: string) => void
 }) {
   const [search, setSearch] = useState('')
   const normalizedSearch = search.trim().toLowerCase()
@@ -349,6 +475,15 @@ function BookingList({
                               Cancel
                             </button>
                           )}
+                          {guest && (
+                            <button
+                              type="button"
+                              onClick={() => onDocumentsClick(guest.id, guest.full_name)}
+                              className="text-indigo-700"
+                            >
+                              Documents
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -399,6 +534,21 @@ function GuestForm({
   )
 }
 
+async function uploadOccupantDocuments(
+  propertyId: string,
+  subjectType: 'guests' | 'residents',
+  subjectId: string,
+  files: File[],
+) {
+  const body = new FormData()
+  files.forEach((file) => body.append('files', file))
+  return apiMultipart<DocumentUploadResult>(
+    `/properties/${propertyId}/occupant-documents/${subjectType}/${subjectId}`,
+    body,
+    { method: 'POST' },
+  )
+}
+
 function localDateKey(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
@@ -415,6 +565,7 @@ function ResidentList({
   onMoveOut,
   onCancel,
   onRentClick,
+  onDocumentsClick,
 }: {
   residents: Resident[]
   rooms: Room[]
@@ -423,6 +574,7 @@ function ResidentList({
   onMoveOut: (id: string) => void
   onCancel: (id: string) => void
   onRentClick: (resident: Resident) => void
+  onDocumentsClick: (resident: Resident) => void
 }) {
   const [search, setSearch] = useState('')
   const normalizedSearch = search.trim().toLowerCase()
@@ -510,6 +662,13 @@ function ResidentList({
                               Cancel
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => onDocumentsClick(resident)}
+                            className="font-medium text-indigo-700"
+                          >
+                            Documents
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -535,13 +694,14 @@ function ResidentForm({
   rooms: Room[]
   preferredRoomId?: string
   propertyType: Property['property_type']
-  onSubmit: (payload: Record<string, unknown>) => void
+  onSubmit: (payload: Record<string, unknown>, documents: File[]) => void
   pending: boolean
   error: string
 }) {
   const [fullName, setFullName] = useState('')
   const [phone, setPhone] = useState('')
   const [email, setEmail] = useState('')
+  const [documents, setDocuments] = useState<File[]>([])
   const [roomId, setRoomId] = useState(preferredRoomId ?? rooms[0]?.id ?? '')
   const [start, setStart] = useState('')
   useEffect(() => {
@@ -559,7 +719,7 @@ function ResidentForm({
       email: email || null,
       ...(propertyType !== 'apartment' ? { room_id: roomId } : {}),
       occupancy_start: start,
-    })
+    }, documents)
   }
   return (
     <>
@@ -584,6 +744,16 @@ function ResidentForm({
         )}
         <label className="block text-sm font-medium">Occupancy start
           <input required type="date" value={start} onChange={(event) => setStart(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" />
+        </label>
+        <label className="block text-sm font-medium">Resident documents (optional)
+          <input
+            type="file"
+            multiple
+            accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+            onChange={(event) => setDocuments(Array.from(event.target.files ?? []))}
+            className="mt-1 block w-full text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-2 file:text-sm"
+          />
+          <span className="mt-1 block text-xs font-normal text-slate-500">PDF, JPG, JPEG, or PNG · Maximum 10 MiB each</span>
         </label>
         <button disabled={pending || (propertyType !== 'apartment' && rooms.length === 0)} className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-60">{pending ? 'Saving...' : propertyType === 'apartment' ? 'Add resident' : 'Assign resident'}</button>
       </form>

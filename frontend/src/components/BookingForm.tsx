@@ -22,7 +22,7 @@ type BookingFormProps = {
   preferredRoomId?: string
   dates?: BookingFormDates
   onDatesChange?: (dates: BookingFormDates) => void
-  onSubmit: (payload: BookingFormPayload) => void
+  onSubmit: (payload: BookingFormPayload, documents: File[]) => void
   pending: boolean
   error: string
 }
@@ -43,6 +43,7 @@ export function BookingForm({
   const [localDates, setLocalDates] = useState<BookingFormDates>({ checkIn: '', checkOut: '' })
   const [guestCount, setGuestCount] = useState('1')
   const [amount, setAmount] = useState('0.00')
+  const [documents, setDocuments] = useState<File[]>([])
   const [validationError, setValidationError] = useState('')
 
   const bookingDates = dates ?? localDates
@@ -114,7 +115,7 @@ export function BookingForm({
       check_out: bookingDates.checkOut,
       number_of_guests: guests,
       total_amount: totalAmount,
-    })
+    }, documents)
   }
 
   return (
@@ -175,6 +176,16 @@ export function BookingForm({
         </label>
         <label className="block text-sm font-medium">Total room amount
           <input required min="0" step="0.01" type="number" value={amount} onChange={(event) => setAmount(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" />
+        </label>
+        <label className="block text-sm font-medium">Guest documents (optional)
+          <input
+            type="file"
+            multiple
+            accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+            onChange={(event) => setDocuments(Array.from(event.target.files ?? []))}
+            className="mt-1 block w-full text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-2 file:text-sm"
+          />
+          <span className="mt-1 block text-xs font-normal text-slate-500">PDF, JPG, JPEG, or PNG · Maximum 10 MiB each</span>
         </label>
         <button disabled={pending || rooms.length === 0} className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-60">
           {pending ? 'Saving...' : 'Book room'}

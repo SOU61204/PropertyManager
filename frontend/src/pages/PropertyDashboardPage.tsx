@@ -11,11 +11,22 @@ import {
   UserRound,
 } from 'lucide-react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { api } from '../api/client'
+import { api, apiMultipart } from '../api/client'
 import { BookingForm, type BookingFormDates, type BookingFormPayload } from '../components/BookingForm'
 import { HotelRoomPricingPanel } from '../components/HotelRoomPricingPanel'
+import { OccupantDocumentsPanel } from '../components/OccupantDocumentsPanel'
 import { RentalAgreementPanel } from '../components/RentalAgreementPanel'
 import type { Booking, Guest, Property, Resident, Room, RoomType } from '../types'
+
+type DocumentSubject = {
+  type: 'guests'
+  id: string
+  name: string
+}
+
+type DocumentUploadResult = {
+  failed: { filename: string }[]
+}
 
 export function PropertyDashboardPage() {
   const { propertyId = '' } = useParams()
@@ -31,6 +42,8 @@ export function PropertyDashboardPage() {
   const [roomSort, setRoomSort] = useState<'identifier-asc' | 'identifier-desc' | 'type-asc'>('identifier-asc')
   const [showRentalAgreement, setShowRentalAgreement] = useState(false)
   const [showHotelRoomPricing, setShowHotelRoomPricing] = useState(false)
+  const [documentSubject, setDocumentSubject] = useState<DocumentSubject | null>(null)
+  const [documentNotice, setDocumentNotice] = useState('')
 
   useEffect(() => {
     if (propertyId) {
@@ -40,6 +53,8 @@ export function PropertyDashboardPage() {
       setRoomTypeFilter('')
       setRoomSort('identifier-asc')
       setShowHotelRoomPricing(false)
+      setDocumentSubject(null)
+      setDocumentNotice('')
     }
   }, [propertyId])
 
@@ -87,9 +102,9 @@ export function PropertyDashboardPage() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['residents', propertyId] }),
   })
   const createBooking = useMutation({
-    mutationFn: (payload: BookingFormPayload) =>
+    mutationFn: ({ payload }: { payload: BookingFormPayload; documents: File[] }) =>
       api<Booking>(`/properties/${propertyId}/bookings`, { method: 'POST', body: JSON.stringify(payload) }),
-    onSuccess: async (booking) => {
+    onSuccess: async (booking, variables) => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['bookings', propertyId] }),
         queryClient.invalidateQueries({ queryKey: ['rooms', propertyId] }),
@@ -100,6 +115,36 @@ export function PropertyDashboardPage() {
       setBookingDates({ checkIn: booking.check_in, checkOut: booking.check_out })
       setBookingError('')
       setBookingOpen(false)
+      if (variables.documents.length) {
+        const subject = {
+          type: 'guests' as const,
+          id: booking.guest_id,
+          name: variables.payload.guest_name,
+        }
+        setDocumentSubject(subject)
+        const body = new FormData()
+        variables.documents.forEach((file) => body.append('files', file))
+        try {
+          const result = await apiMultipart<DocumentUploadResult>(
+            `/properties/${propertyId}/occupant-documents/guests/${subject.id}`,
+            body,
+            { method: 'POST' },
+          )
+          queryClient.invalidateQueries({
+            queryKey: ['occupant-documents', propertyId, subject.type, subject.id],
+          })
+          setDocumentNotice(result.failed.length
+            ? `${result.failed.length} guest document upload${result.failed.length === 1 ? '' : 's'} failed. Retry from the document panel.`
+            : 'Guest documents uploaded.')
+        } catch (reason) {
+          queryClient.invalidateQueries({
+            queryKey: ['occupant-documents', propertyId, subject.type, subject.id],
+          })
+          setDocumentNotice(reason instanceof Error
+            ? reason.message
+            : 'Booking was created, but document upload failed. Retry from the document panel.')
+        }
+      }
     },
     onError: (error) => setBookingError(error instanceof Error ? error.message : 'Unable to create booking'),
   })
@@ -352,6 +397,12 @@ export function PropertyDashboardPage() {
         <p role="alert" className="mt-3 text-sm text-red-700">
           {typesQuery.error instanceof Error ? typesQuery.error.message : 'Unable to load room types for pricing.'}
         </p>
+      )}
+      {documentNotice && (
+        <div className="mt-4 flex items-start justify-between gap-3 rounded-lg bg-indigo-50 px-3 py-2 text-sm text-indigo-800">
+          <span>{documentNotice}</span>
+          <button type="button" onClick={() => setDocumentNotice('')} aria-label="Dismiss document message">×</button>
+        </div>
       )}
 
       <>
@@ -674,7 +725,7 @@ export function PropertyDashboardPage() {
                   preferredRoomId={selectedRoom.id}
                   dates={bookingDates}
                   onDatesChange={updateBookingDates}
-                  onSubmit={(payload) => createBooking.mutate(payload)}
+                  onSubmit={(payload, documents) => createBooking.mutate({ payload, documents })}
                   pending={createBooking.isPending}
                   error={bookingError}
                 />
@@ -757,6 +808,15 @@ export function PropertyDashboardPage() {
           propertyId={property.id}
           roomTypes={types}
           onClose={() => setShowHotelRoomPricing(false)}
+        />
+      )}
+      {documentSubject && (
+        <OccupantDocumentsPanel
+          propertyId={property.id}
+          subjectType="guests"
+          subjectId={documentSubject.id}
+          subjectName={documentSubject.name}
+          onClose={() => setDocumentSubject(null)}
         />
       )}
     </div>
