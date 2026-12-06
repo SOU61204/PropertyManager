@@ -259,11 +259,19 @@ function BookingList({
   const [search, setSearch] = useState('')
   const normalizedSearch = search.trim().toLowerCase()
   const filteredBookings = bookings.filter((booking) => {
-    const guestName = guests.find((guest) => guest.id === booking.guest_id)?.full_name ?? ''
+    const guest = guests.find((item) => item.id === booking.guest_id)
     const roomNumber = rooms.find((room) => room.id === booking.room_id)?.identifier ?? ''
+    const searchableValues = [
+      guest?.full_name ?? '',
+      roomNumber,
+      booking.check_in,
+      booking.check_out,
+    ]
+    const phoneSearch = normalizedSearch.replace(/\D/g, '')
+    const contactNumber = guest?.phone_number.replace(/\D/g, '') ?? ''
     return !normalizedSearch ||
-      guestName.toLowerCase().includes(normalizedSearch) ||
-      roomNumber.toLowerCase().includes(normalizedSearch)
+      searchableValues.some((value) => value.toLowerCase().includes(normalizedSearch)) ||
+      (phoneSearch.length > 0 && contactNumber.includes(phoneSearch))
   })
 
   return (
@@ -273,8 +281,8 @@ function BookingList({
           type="search"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
-          placeholder="Search by guest name or room number"
-          aria-label="Search bookings by guest name or room number"
+          placeholder="Search guest, room, contact, check-in or checkout date"
+          aria-label="Search hotel bookings by guest name, room number, contact number, check-in date, or checkout date"
           className="w-full max-w-sm rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
         />
       </div>
@@ -420,9 +428,17 @@ function ResidentList({
   const normalizedSearch = search.trim().toLowerCase()
   const filteredResidents = residents.filter((resident) => {
     const roomNumber = rooms.find((room) => room.id === resident.room_id)?.identifier ?? ''
+    const searchableValues = [
+      resident.full_name,
+      roomNumber,
+      resident.occupancy_start,
+      resident.occupancy_end ?? '',
+    ]
+    const phoneSearch = normalizedSearch.replace(/\D/g, '')
+    const contactNumber = resident.phone_number.replace(/\D/g, '')
     return !normalizedSearch ||
-      resident.full_name.toLowerCase().includes(normalizedSearch) ||
-      roomNumber.toLowerCase().includes(normalizedSearch)
+      searchableValues.some((value) => value.toLowerCase().includes(normalizedSearch)) ||
+      (phoneSearch.length > 0 && contactNumber.includes(phoneSearch))
   })
 
   return (
@@ -432,8 +448,8 @@ function ResidentList({
           type="search"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
-          placeholder="Search by resident name or room number"
-          aria-label="Search residents by name or room number"
+          placeholder="Search resident, room, contact, move-in or move-out date"
+          aria-label="Search PG residents by name, room number, contact number, move-in date, or move-out date"
           className="w-full max-w-sm rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
         />
       </div>
