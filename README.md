@@ -4,6 +4,9 @@ A full-stack property management application that helps owners manage multiple *
 
 PropertyManager provides dedicated property dashboards for room management, guest bookings, resident occupancy, rental agreements, monthly rent tracking, and revenue reporting.
 
+# Live Demo: 
+https://propertymanagerdemo.vercel.app
+
 ## Features
 
 ### 1. Authentication and Property Management
