@@ -1,6 +1,7 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { api } from '../api/client'
 import type { User } from '../types'
+import { runStartupDocumentRetention } from '../services/localDocuments'
 
 type AuthContextValue = {
   user: User | null
@@ -15,6 +16,7 @@ const AuthContext = createContext<AuthContextValue | null>(null)
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
+  const retentionRunForUser = useRef<string | null>(null)
 
   useEffect(() => {
     if (!localStorage.getItem('access_token')) {
@@ -26,6 +28,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .catch(() => localStorage.removeItem('access_token'))
       .finally(() => setLoading(false))
   }, [])
+
+  useEffect(() => {
+    if (!user || retentionRunForUser.current === user.id) return
+    retentionRunForUser.current = user.id
+    void runStartupDocumentRetention(user.id).catch(() => {
+      // Local cleanup is best-effort and is retried on the next app start.
+    })
+  }, [user])
 
   const login = async (email: string, password: string) => {
     const result = await api<{ access_token: string }>('/auth/login', {

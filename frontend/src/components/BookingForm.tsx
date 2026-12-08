@@ -1,5 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import type { Booking, Room } from '../types'
+import { DocumentFilePicker } from './DocumentFilePicker'
+import { validateLocalDocumentFiles } from '../services/localDocuments'
 
 export type BookingFormDates = {
   checkIn: string
@@ -14,6 +16,7 @@ export type BookingFormPayload = {
   check_out: string
   number_of_guests: number
   total_amount: number
+  documents: File[]
 }
 
 type BookingFormProps = {
@@ -22,9 +25,10 @@ type BookingFormProps = {
   preferredRoomId?: string
   dates?: BookingFormDates
   onDatesChange?: (dates: BookingFormDates) => void
-  onSubmit: (payload: BookingFormPayload, documents: File[]) => void
+  onSubmit: (payload: BookingFormPayload) => void
   pending: boolean
   error: string
+  documentFolderReady: boolean
 }
 
 export function BookingForm({
@@ -36,6 +40,7 @@ export function BookingForm({
   onSubmit,
   pending,
   error,
+  documentFolderReady,
 }: BookingFormProps) {
   const [guestName, setGuestName] = useState('')
   const [guestPhone, setGuestPhone] = useState('')
@@ -49,16 +54,11 @@ export function BookingForm({
   const bookingDates = dates ?? localDates
   const selectedRoom = rooms.find((room) => room.id === roomId)
   const today = localDateKey(new Date())
-  const checkoutMinimum = bookingDates.checkIn
-    ? addDays(bookingDates.checkIn, 1)
-    : addDays(today, 1)
+  const checkoutMinimum = bookingDates.checkIn ? addDays(bookingDates.checkIn, 1) : addDays(today, 1)
 
   useEffect(() => {
-    if (preferredRoomId && rooms.some((room) => room.id === preferredRoomId)) {
-      setRoomId(preferredRoomId)
-    } else if (!rooms.some((room) => room.id === roomId)) {
-      setRoomId(rooms[0]?.id ?? '')
-    }
+    if (preferredRoomId && rooms.some((room) => room.id === preferredRoomId)) setRoomId(preferredRoomId)
+    else if (!rooms.some((room) => room.id === roomId)) setRoomId(rooms[0]?.id ?? '')
   }, [preferredRoomId, roomId, rooms])
 
   const updateDates = (nextDates: BookingFormDates) => {
@@ -66,44 +66,35 @@ export function BookingForm({
     else setLocalDates(nextDates)
   }
 
-  const submit = (event: FormEvent) => {
+  const submit = async (event: FormEvent) => {
     event.preventDefault()
     setValidationError('')
-
-    if (!selectedRoom) {
-      setValidationError('Select a room before creating a booking.')
+    if (documents.length > 0 && !documentFolderReady) {
+      setValidationError('Select your local document folder before attaching identity documents.')
       return
     }
-    if (!guestName.trim() || !guestPhone.trim()) {
-      setValidationError('Enter the guest name and contact number.')
-      return
-    }
+    if (!selectedRoom) return setValidationError('Select a room before creating a booking.')
+    if (!guestName.trim() || !guestPhone.trim()) return setValidationError('Enter the guest name and contact number.')
     if (!bookingDates.checkIn || !bookingDates.checkOut || bookingDates.checkOut <= bookingDates.checkIn) {
-      setValidationError('Check-out must be after check-in.')
-      return
+      return setValidationError('Check-out must be after check-in.')
     }
-    if (bookingDates.checkIn < today) {
-      setValidationError('Check-in cannot be in the past.')
-      return
-    }
+    if (bookingDates.checkIn < today) return setValidationError('Check-in cannot be in the past.')
     if (bookings.some((booking) =>
       booking.room_id === roomId &&
       ['pending', 'confirmed', 'checked_in'].includes(booking.status) &&
-      booking.check_in < bookingDates.checkOut &&
-      booking.check_out > bookingDates.checkIn,
-    )) {
-      setValidationError('This room already has a booking for the selected dates.')
-      return
-    }
+      booking.check_in < bookingDates.checkOut && booking.check_out > bookingDates.checkIn,
+    )) return setValidationError('This room already has a booking for the selected dates.')
 
     const guests = Number(guestCount)
     if (!Number.isInteger(guests) || guests < 1 || guests > selectedRoom.capacity) {
-      setValidationError(`Guest count must be between 1 and this room's capacity (${selectedRoom.capacity}).`)
-      return
+      return setValidationError(`Guest count must be between 1 and this room's capacity (${selectedRoom.capacity}).`)
     }
     const totalAmount = Number(amount)
-    if (!Number.isFinite(totalAmount) || totalAmount < 0) {
-      setValidationError('Enter a valid total room amount.')
+    if (!Number.isFinite(totalAmount) || totalAmount < 0) return setValidationError('Enter a valid total room amount.')
+    try {
+      await validateLocalDocumentFiles(documents)
+    } catch (error) {
+      setValidationError(error instanceof Error ? error.message : 'One or more identity documents are invalid.')
       return
     }
 
@@ -115,7 +106,8 @@ export function BookingForm({
       check_out: bookingDates.checkOut,
       number_of_guests: guests,
       total_amount: totalAmount,
-    }, documents)
+      documents,
+    })
   }
 
   return (
@@ -137,56 +129,23 @@ export function BookingForm({
         </label>
         <div className="grid grid-cols-2 gap-3">
           <label className="text-sm font-medium">Check-in
-            <input
-              required
-              type="date"
-              min={today}
-              value={bookingDates.checkIn}
-              onChange={(event) => {
-                const checkIn = event.target.value
-                const checkOut = bookingDates.checkOut && bookingDates.checkOut > checkIn
-                  ? bookingDates.checkOut
-                  : checkIn ? addDays(checkIn, 1) : ''
-                updateDates({ checkIn, checkOut })
-              }}
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
-            />
+            <input required type="date" min={today} value={bookingDates.checkIn} onChange={(event) => {
+              const checkIn = event.target.value
+              const checkOut = bookingDates.checkOut && bookingDates.checkOut > checkIn ? bookingDates.checkOut : checkIn ? addDays(checkIn, 1) : ''
+              updateDates({ checkIn, checkOut })
+            }} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" />
           </label>
           <label className="text-sm font-medium">Check-out
-            <input
-              required
-              type="date"
-              min={checkoutMinimum}
-              value={bookingDates.checkOut}
-              onChange={(event) => updateDates({ ...bookingDates, checkOut: event.target.value })}
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
-            />
+            <input required type="date" min={checkoutMinimum} value={bookingDates.checkOut} onChange={(event) => updateDates({ ...bookingDates, checkOut: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" />
           </label>
         </div>
         <label className="block text-sm font-medium">Number of guests
-          <input
-            required
-            min="1"
-            max={selectedRoom?.capacity}
-            type="number"
-            value={guestCount}
-            onChange={(event) => setGuestCount(event.target.value)}
-            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
-          />
+          <input required min="1" max={selectedRoom?.capacity} type="number" value={guestCount} onChange={(event) => setGuestCount(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" />
         </label>
         <label className="block text-sm font-medium">Total room amount
           <input required min="0" step="0.01" type="number" value={amount} onChange={(event) => setAmount(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" />
         </label>
-        <label className="block text-sm font-medium">Guest documents (optional)
-          <input
-            type="file"
-            multiple
-            accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
-            onChange={(event) => setDocuments(Array.from(event.target.files ?? []))}
-            className="mt-1 block w-full text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-2 file:text-sm"
-          />
-          <span className="mt-1 block text-xs font-normal text-slate-500">PDF, JPG, JPEG, or PNG · Maximum 10 MiB each</span>
-        </label>
+        <DocumentFilePicker files={documents} onChange={setDocuments} />
         <button disabled={pending || rooms.length === 0} className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-60">
           {pending ? 'Saving...' : 'Book room'}
         </button>

@@ -6,15 +6,12 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import get_current_user
-from app.models.document import OccupantDocument
 from app.models.occupancy import Booking, Guest, RentPayment, Resident
 from app.models.property import Property
 from app.models.room import Room
 from app.models.room_type import RoomType
 from app.models.user import User
 from app.schemas.property import PropertyCreate, PropertyResponse, PropertyUpdate
-from app.services.document_retention import delete_document
-from app.services.document_storage import create_document_storage
 
 router = APIRouter(prefix="/properties", tags=["properties"])
 
@@ -129,32 +126,6 @@ def delete_property(
     current_user: User = Depends(get_current_user),
 ):
     property_record = get_owned_property(property_id, db, current_user.id)
-    documents = list(
-        db.scalars(
-            select(OccupantDocument)
-            .where(OccupantDocument.property_id == property_id)
-            .order_by(OccupantDocument.id)
-        )
-    )
-    if any(document.legal_hold for document in documents):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Remove all document legal holds before deleting this property",
-        )
-    if documents:
-        try:
-            storage = create_document_storage()
-        except RuntimeError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=str(exc),
-            ) from exc
-        for document in documents:
-            if not delete_document(db, document, storage, "property_delete"):
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Property documents could not be removed; retry property deletion later",
-                )
     for model in (Booking, RentPayment, Resident, Guest, Room, RoomType):
         db.execute(delete(model).where(model.property_id == property_id))
     db.delete(property_record)

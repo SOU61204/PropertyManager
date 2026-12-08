@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import UUID
 
@@ -286,8 +286,14 @@ def update_booking(
         guest = db.get(Guest, values["guest_id"])
         if guest is None or guest.property_id != property_id or guest.owner_id != current_user.id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guest not found")
+    previous_status = booking.status
     if "status" in values:
         transition_booking(booking, values["status"])
+    if booking.status != previous_status:
+        if booking.status == "cancelled":
+            booking.cancelled_at = datetime.now(timezone.utc)
+        elif booking.status == "checked_out":
+            booking.checked_out_at = datetime.now(timezone.utc)
     if values.get("status", booking.status) != "cancelled":
         validate_booking_overlap(db, room.id, check_in, check_out, booking.id)
     for field, value in values.items():
@@ -308,7 +314,10 @@ def cancel_booking(
     booking = db.get(Booking, booking_id)
     if booking is None or booking.property_id != property_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+    previous_status = booking.status
     transition_booking(booking, "cancelled")
+    if booking.status != previous_status:
+        booking.cancelled_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(booking)
     return booking
@@ -351,7 +360,10 @@ def check_out_booking(
     booking = db.get(Booking, booking_id)
     if booking is None or booking.property_id != property_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+    previous_status = booking.status
     transition_booking(booking, "checked_out")
+    if booking.status != previous_status:
+        booking.checked_out_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(booking)
     return booking

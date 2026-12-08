@@ -5,7 +5,7 @@ from sqlalchemy import engine_from_config, pool
 
 from app.core.config import get_settings
 from app.core.database import Base
-from app.models import document, occupancy, property, room, room_type, user
+from app.models import occupancy, property, room, room_type, user
 
 config = context.config
 if config.config_file_name is not None:

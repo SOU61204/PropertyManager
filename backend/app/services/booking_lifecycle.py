@@ -1,6 +1,6 @@
 from datetime import date
 
-from sqlalchemy import update
+from sqlalchemy import func, update
 from sqlalchemy.orm import Session
 
 from app.models.occupancy import Booking
@@ -25,7 +25,7 @@ def update_due_booking_statuses(db: Session, today: date | None = None) -> int:
             Booking.status.in_(ACTIVE_BOOKING_STATUSES),
             Booking.check_out <= operating_date,
         )
-        .values(status="checked_out")
+        .values(status="checked_out", checked_out_at=func.now())
     )
     db.commit()
     return (check_ins.rowcount or 0) + (check_outs.rowcount or 0)

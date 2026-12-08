@@ -72,6 +72,8 @@ class BookingResponse(BaseModel):
     guest_id: UUID
     check_in: date
     check_out: date
+    checked_out_at: datetime | None = None
+    cancelled_at: datetime | None = None
     number_of_guests: int
     total_amount: Decimal
     status: str

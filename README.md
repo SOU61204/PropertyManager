@@ -231,6 +231,20 @@ Open the application at:
 
 **http://localhost:5173**
 
+## Local Identity Document Management
+
+Identity documents can be attached to hotel guests and PG/apartment residents. The actual PDF/JPG/PNG files are stored in a folder selected by the owner on their own computer; only document metadata and a relative file path are stored in the application database. The browser does not upload document bytes to the FastAPI server.
+
+On the Occupancy page, choose **Select document folder** once. PropertyManager creates a `PropertyManager` directory inside the selected folder, followed by a folder for each property and separate `Customers` or `Residents` folders. The selected directory handle is retained in that browser profile using IndexedDB.
+
+**Browser requirements and limitations:** use a recent desktop version of Chrome or Edge over HTTPS (or localhost for development). The File System Access API is not supported consistently across browsers and is not a substitute for shared cloud storage. Files are available only on the computer and browser profile where the folder was selected. If browser permission is revoked, the folder is moved, or the computer is unavailable, documents cannot be opened or deleted until access is restored. The mobile app will need a separate native file-storage implementation.
+
+The browser checks file extension, MIME type, size (maximum 5 MB) and file signature before saving. Since file bytes remain on the owner's device and are never sent to FastAPI, signature validation is performed in the browser rather than independently by the backend. The backend validates metadata, ownership and relative paths.
+
+Retention cleanup runs once when an authenticated application session starts, and only if the saved folder permission is already granted. Checked-out hotel guest documents are eligible one calendar year after checkout; documents for cancelled bookings where the guest never checked in are eligible one month after cancellation; moved-out PG/apartment resident documents are eligible one calendar year after move-out. Active occupants are retained. The browser deletes the local file first and then marks its metadata as `deleted`; inaccessible files are retried on the next application start. No periodic document cleanup job runs.
+
+Documents created by the earlier server-upload implementation are retained as `legacy` metadata during migration. They are not automatically copied to the owner's computer and their old files under `backend/uploads` are not removed by this migration. Manually migrate any real legacy documents before removing that old folder.
+
 ## Background Processing
 
 The backend uses APScheduler to periodically process booking and resident lifecycle events.
