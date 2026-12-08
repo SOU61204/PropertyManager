@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { Fragment, useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { FolderOpen, Plus } from 'lucide-react'
 import { useOutletContext, useSearchParams } from 'react-router-dom'
@@ -269,6 +269,7 @@ export function OccupancyPage() {
             key={`residents-${propertyId}`}
             residents={residentsQuery.data ?? []}
             rooms={roomsQuery.data ?? []}
+            today={today}
             documents={documentsQuery.data ?? []}
             onViewDocument={handleViewDocument}
             onDownloadDocument={handleDownloadDocument}
@@ -371,6 +372,69 @@ function buildYearOptions(dateStrings: string[], selectedYear: number): number[]
   return Array.from(years).sort((a, b) => b - a)
 }
 
+type TimelineBucket = 'future' | 'present' | 'past'
+
+const TIMELINE_SECTIONS: { key: TimelineBucket; label: string; badgeClass: string; rowClass: string }[] = [
+  {
+    key: 'future',
+    label: 'Future',
+    badgeClass: 'bg-indigo-100 text-indigo-800',
+    rowClass: 'bg-indigo-50/60 text-indigo-900',
+  },
+  {
+    key: 'present',
+    label: 'Present',
+    badgeClass: 'bg-emerald-100 text-emerald-800',
+    rowClass: 'bg-emerald-50/60 text-emerald-900',
+  },
+  {
+    key: 'past',
+    label: 'Past',
+    badgeClass: 'bg-slate-200 text-slate-700',
+    rowClass: 'bg-slate-100/80 text-slate-700',
+  },
+]
+
+function groupByTimeline<T>(
+  items: T[],
+  getBucket: (item: T) => TimelineBucket,
+  getDate: (item: T) => string,
+): { section: (typeof TIMELINE_SECTIONS)[number]; items: T[] }[] {
+  const buckets: Record<TimelineBucket, T[]> = { future: [], present: [], past: [] }
+  for (const item of items) {
+    buckets[getBucket(item)].push(item)
+  }
+  buckets.future.sort((a, b) => getDate(a).localeCompare(getDate(b)))
+  buckets.present.sort((a, b) => getDate(a).localeCompare(getDate(b)))
+  buckets.past.sort((a, b) => getDate(b).localeCompare(getDate(a)))
+
+  return TIMELINE_SECTIONS
+    .map((section) => ({ section, items: buckets[section.key] }))
+    .filter((group) => group.items.length > 0)
+}
+
+function getBookingTimelineBucket(booking: Booking, today: string): TimelineBucket {
+  if (booking.check_in > today) return 'future'
+  if (
+    booking.check_in === today ||
+    (booking.check_out >= today && !['checked_out', 'cancelled'].includes(booking.status))
+  ) {
+    return 'present'
+  }
+  return 'past'
+}
+
+function getResidentTimelineBucket(resident: Resident, today: string): TimelineBucket {
+  if (resident.occupancy_start > today) return 'future'
+  if (
+    resident.occupancy_start === today ||
+    (resident.is_active && !['moved_out', 'cancelled'].includes(resident.agreement_status))
+  ) {
+    return 'present'
+  }
+  return 'past'
+}
+
 function MonthYearFilter({
   month,
   year,
@@ -460,6 +524,11 @@ function BookingList({
       searchableValues.some((value) => value.toLowerCase().includes(normalizedSearch)) ||
       (phoneSearch.length > 0 && contactNumber.includes(phoneSearch))
   })
+  const groupedBookings = groupByTimeline(
+    filteredBookings,
+    (booking) => getBookingTimelineBucket(booking, today),
+    (booking) => booking.check_in,
+  )
 
   return (
     <>
@@ -516,58 +585,72 @@ function BookingList({
               </tr>
             </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredBookings.map((booking) => {
-                  const guest = guests.find((item) => item.id === booking.guest_id)
-                  const room = rooms.find((item) => item.id === booking.room_id)
-                  const canCheckIn = ['pending', 'confirmed'].includes(booking.status) && booking.check_in <= today
-                  const canCheckOut = booking.status === 'checked_in'
-                  const canCancel = !['cancelled', 'checked_out'].includes(booking.status)
-                  const statusColor = booking.status === 'checked_in'
-                    ? 'bg-amber-50 text-amber-700'
-                    : booking.status === 'cancelled'
-                      ? 'bg-red-50 text-red-700'
-                      : booking.status === 'checked_out'
-                        ? 'bg-slate-100 text-slate-600'
-                        : 'bg-indigo-50 text-indigo-700'
-
-                  return (
-                    <tr key={booking.id} className="hover:bg-slate-50">
-                      <td className="break-words px-2 py-3 font-medium text-slate-900">{guest?.full_name ?? 'Guest'}</td>
-                      <td className="break-words px-1 py-3 text-slate-600">{room?.identifier ?? '—'}</td>
-                      <td className="break-all px-2 py-3 text-slate-600">{guest?.phone_number ?? '—'}</td>
-                      <td className="break-words px-2 py-3 text-slate-600">{booking.check_in}<span className="px-1">→</span>{booking.check_out}</td>
-                      <td className="break-words px-2 py-3 text-slate-600">{formatAmount(booking.total_amount)}</td>
-                      <td className="break-words px-2 py-3">
-                        <span className={`rounded-full px-2.5 py-1 text-xs font-medium capitalize ${statusColor}`}>
-                          {booking.status.replaceAll('_', ' ')}
+                {groupedBookings.map(({ section, items }) => (
+                  <Fragment key={`section-${section.key}`}>
+                    <tr className={section.rowClass}>
+                      <td colSpan={8} className="px-3 py-2 text-[11px] font-semibold uppercase tracking-wide">
+                        <span className="inline-flex items-center gap-2">
+                          <span>{section.label}</span>
+                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${section.badgeClass}`}>
+                            {items.length}
+                          </span>
                         </span>
                       </td>
-                      <td className="whitespace-nowrap px-5 py-4">
-                        <DocumentLinks documents={documents.filter((item) => item.guest_id === booking.guest_id)} onView={onViewDocument} onDownload={onDownloadDocument} />
-                      </td>
-                      <td className="whitespace-nowrap px-5 py-4">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-medium">
-                          {canCheckIn && (
-                            <button disabled={pending} onClick={() => onAction(booking.id, 'check-in')} className="text-emerald-700 disabled:opacity-50">
-                              Check in
-                            </button>
-                          )}
-                          {canCheckOut && (
-                            <button disabled={pending} onClick={() => onAction(booking.id, 'check-out')} className="text-indigo-700 disabled:opacity-50">
-                              Check out
-                            </button>
-                          )}
-                          {canCancel && (
-                            <button disabled={pending} onClick={() => onAction(booking.id, 'cancel')} className="text-red-600 disabled:opacity-50">
-                              Cancel
-                            </button>
-                          )}
-                        </div>
-                      </td>
                     </tr>
-                  )
-                })}
-            </tbody>
+                    {items.map((booking) => {
+                      const guest = guests.find((item) => item.id === booking.guest_id)
+                      const room = rooms.find((item) => item.id === booking.room_id)
+                      const canCheckIn = ['pending', 'confirmed'].includes(booking.status) && booking.check_in <= today
+                      const canCheckOut = booking.status === 'checked_in'
+                      const canCancel = !['cancelled', 'checked_out'].includes(booking.status)
+                      const statusColor = booking.status === 'checked_in'
+                        ? 'bg-amber-50 text-amber-700'
+                        : booking.status === 'cancelled'
+                          ? 'bg-red-50 text-red-700'
+                          : booking.status === 'checked_out'
+                            ? 'bg-slate-100 text-slate-600'
+                            : 'bg-indigo-50 text-indigo-700'
+
+                      return (
+                        <tr key={booking.id} className="hover:bg-slate-50">
+                          <td className="break-words px-2 py-3 font-medium text-slate-900">{guest?.full_name ?? 'Guest'}</td>
+                          <td className="break-words px-1 py-3 text-slate-600">{room?.identifier ?? '—'}</td>
+                          <td className="break-all px-2 py-3 text-slate-600">{guest?.phone_number ?? '—'}</td>
+                          <td className="break-words px-2 py-3 text-slate-600">{booking.check_in}<span className="px-1">→</span>{booking.check_out}</td>
+                          <td className="break-words px-2 py-3 text-slate-600">{formatAmount(booking.total_amount)}</td>
+                          <td className="break-words px-2 py-3">
+                            <span className={`rounded-full px-2.5 py-1 text-xs font-medium capitalize ${statusColor}`}>
+                              {booking.status.replaceAll('_', ' ')}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-5 py-4">
+                            <DocumentLinks documents={documents.filter((item) => item.guest_id === booking.guest_id)} onView={onViewDocument} onDownload={onDownloadDocument} />
+                          </td>
+                          <td className="whitespace-nowrap px-5 py-4">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-medium">
+                              {canCheckIn && (
+                                <button disabled={pending} onClick={() => onAction(booking.id, 'check-in')} className="text-emerald-700 disabled:opacity-50">
+                                  Check in
+                                </button>
+                              )}
+                              {canCheckOut && (
+                                <button disabled={pending} onClick={() => onAction(booking.id, 'check-out')} className="text-indigo-700 disabled:opacity-50">
+                                  Check out
+                                </button>
+                              )}
+                              {canCancel && (
+                                <button disabled={pending} onClick={() => onAction(booking.id, 'cancel')} className="text-red-600 disabled:opacity-50">
+                                  Cancel
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </Fragment>
+                ))}
+              </tbody>
           </table>
         </div>
       )}
@@ -657,6 +740,7 @@ function formatAmount(amount: number) {
 function ResidentList({
   residents,
   rooms,
+  today,
   pending,
   onMoveIn,
   onMoveOut,
@@ -668,6 +752,7 @@ function ResidentList({
 }: {
   residents: Resident[]
   rooms: Room[]
+  today: string
   pending: boolean
   documents: OccupantDocument[]
   onViewDocument: (document: OccupantDocument) => void
@@ -699,6 +784,11 @@ function ResidentList({
       searchableValues.some((value) => value.toLowerCase().includes(normalizedSearch)) ||
       (phoneSearch.length > 0 && contactNumber.includes(phoneSearch))
   })
+  const groupedResidents = groupByTimeline(
+    filteredResidents,
+    (resident) => getResidentTimelineBucket(resident, today),
+    (resident) => resident.occupancy_start,
+  )
 
   return (
     <>
@@ -745,52 +835,66 @@ function ResidentList({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredResidents.map((resident) => {
-                  const status = resident.agreement_status
-                  const room = rooms.find((item) => item.id === resident.room_id)
-                  const eligibleToMoveIn = resident.is_active && (status === 'draft' || status === 'confirmed')
-                  const eligibleToMoveOut = resident.is_active && status === 'moved_in'
-                  const eligibleToCancel = status === 'draft' || status === 'confirmed'
-                  return (
-                    <tr key={resident.id}>
-                      <td className="px-5 py-4 font-medium text-slate-900">
-                        <button
-                          type="button"
-                          onClick={() => onRentClick(resident)}
-                          className="text-left text-indigo-700 hover:underline"
-                        >
-                          {resident.full_name}
-                        </button>
-                      </td>
-                      <td className="px-5 py-4 text-slate-600">{room?.identifier ?? '—'}</td>
-                      <td className="px-5 py-4 text-slate-600">{resident.phone_number}</td>
-                      <td className="px-5 py-4 text-slate-600">{resident.occupancy_start} → {resident.occupancy_end ?? 'Ongoing'}</td>
-                      <td className="px-5 py-4">
-                        <span className="rounded-full bg-slate-100 px-2 py-1 text-xs text-slate-700">{status.replace(/_/g, ' ')}</span>
-                      </td>
-                      <td className="px-5 py-4">
-                        <DocumentLinks documents={documents.filter((item) => item.resident_id === resident.id)} onView={onViewDocument} onDownload={onDownloadDocument} />
-                      </td>
-                      <td className="px-5 py-4">
-                        <div className="flex flex-wrap gap-2">
-                          {eligibleToMoveIn && <button disabled={pending} onClick={() => onMoveIn(resident.id)} className="font-medium text-emerald-700 disabled:opacity-50">Move in</button>}
-                          {eligibleToMoveOut && <button disabled={pending} onClick={() => onMoveOut(resident.id)} className="font-medium text-amber-700 disabled:opacity-50">Move out</button>}
-                          {eligibleToCancel && (
-                            <button
-                              disabled={pending}
-                              onClick={() => {
-                                if (window.confirm(`Cancel ${resident.full_name}'s resident agreement?`)) onCancel(resident.id)
-                              }}
-                              className="font-medium text-red-600 disabled:opacity-50"
-                            >
-                              Cancel
-                            </button>
-                          )}
-                        </div>
+                {groupedResidents.map(({ section, items }) => (
+                  <Fragment key={`section-${section.key}`}>
+                    <tr className={section.rowClass}>
+                      <td colSpan={7} className="px-5 py-2 text-xs font-semibold uppercase tracking-wide">
+                        <span className="inline-flex items-center gap-2">
+                          <span>{section.label}</span>
+                          <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${section.badgeClass}`}>
+                            {items.length}
+                          </span>
+                        </span>
                       </td>
                     </tr>
-                  )
-                })}
+                    {items.map((resident) => {
+                      const status = resident.agreement_status
+                      const room = rooms.find((item) => item.id === resident.room_id)
+                      const eligibleToMoveIn = resident.is_active && (status === 'draft' || status === 'confirmed')
+                      const eligibleToMoveOut = resident.is_active && status === 'moved_in'
+                      const eligibleToCancel = status === 'draft' || status === 'confirmed'
+                      return (
+                        <tr key={resident.id}>
+                          <td className="px-5 py-4 font-medium text-slate-900">
+                            <button
+                              type="button"
+                              onClick={() => onRentClick(resident)}
+                              className="text-left text-indigo-700 hover:underline"
+                            >
+                              {resident.full_name}
+                            </button>
+                          </td>
+                          <td className="px-5 py-4 text-slate-600">{room?.identifier ?? '—'}</td>
+                          <td className="px-5 py-4 text-slate-600">{resident.phone_number}</td>
+                          <td className="px-5 py-4 text-slate-600">{resident.occupancy_start} → {resident.occupancy_end ?? 'Ongoing'}</td>
+                          <td className="px-5 py-4">
+                            <span className="rounded-full bg-slate-100 px-2 py-1 text-xs text-slate-700">{status.replace(/_/g, ' ')}</span>
+                          </td>
+                          <td className="px-5 py-4">
+                            <DocumentLinks documents={documents.filter((item) => item.resident_id === resident.id)} onView={onViewDocument} onDownload={onDownloadDocument} />
+                          </td>
+                          <td className="px-5 py-4">
+                            <div className="flex flex-wrap gap-2">
+                              {eligibleToMoveIn && <button disabled={pending} onClick={() => onMoveIn(resident.id)} className="font-medium text-emerald-700 disabled:opacity-50">Move in</button>}
+                              {eligibleToMoveOut && <button disabled={pending} onClick={() => onMoveOut(resident.id)} className="font-medium text-amber-700 disabled:opacity-50">Move out</button>}
+                              {eligibleToCancel && (
+                                <button
+                                  disabled={pending}
+                                  onClick={() => {
+                                    if (window.confirm(`Cancel ${resident.full_name}'s resident agreement?`)) onCancel(resident.id)
+                                  }}
+                                  className="font-medium text-red-600 disabled:opacity-50"
+                                >
+                                  Cancel
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </Fragment>
+                ))}
               </tbody>
             </table>
           </div>
